@@ -6,8 +6,11 @@ import { addDays, venueNow } from "@/lib/openres/model";
 
 const date = addDays(venueNow().date, 1);
 let calls: { url: string; method?: string; auth?: string | null }[];
+// Whether the installation's provider can hand an unfinished payment back later.
+let resumable: boolean;
 beforeEach(() => {
   calls = [];
+  resumable = false;
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
@@ -16,7 +19,7 @@ beforeEach(() => {
     if (url.includes("availability"))
       return { ok: true, json: async () => ({ slots: [{ time: "18:00", areas: ["tables"] }], enabled: true, advanceDays: 30, duration: 90, deposit: { enabled: true, perGuest: 2000, minParty: 1, fixturesOnly: false, refundHours: 24, payMinutes: 10, currency: "usd" } }) };
     if (url.endsWith("/reservations"))
-      return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "pending" } }, token: "private-token", emailed: false, payment: { clientSecret: "pi_secret", amount: 4000, currency: "usd" } }) };
+      return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "pending" } }, token: "private-token", emailed: false, payment: { clientSecret: "pi_secret", amount: 4000, currency: "usd", expiresAt: new Date(Date.now() + 10 * 60000).toISOString(), resumable } }) };
     return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "paid" } }, emailed: true }) };
   }));
 });
@@ -52,4 +55,29 @@ it("says so plainly when no card form is installed, instead of confirming", asyn
   await fillAndSubmit();
   expect(await screen.findByRole("alert")).toHaveTextContent("Card payment is not set up here");
   expect(screen.queryByText("Your reservation is confirmed")).toBeNull();
+});
+
+it("keeps the table and hands over the private link when the guest closes the card form", async () => {
+  resumable = true;
+  render(<OpenResPaymentProvider form={CardForm}><BookingWidget initialDate={date} initialMatch={{ kind: "none" }} /></OpenResPaymentProvider>);
+  await fillAndSubmit();
+  await screen.findByRole("button", { name: "Pay 4000 with pi_secret" });
+  fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+  expect(await screen.findByText("Deposit not paid yet")).toBeVisible();
+  expect(screen.getByText(/We are holding your table until .+\. You have not been charged/)).toBeVisible();
+  expect(screen.getByRole("link", { name: /Open your reservation/ }).getAttribute("href")).toMatch(/\/manage#550e8400-e29b-41d4-a716-446655440000\.private-token$/);
+  // Changing their mind brings the same card form back; nothing is asked of the server.
+  const before = calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Pay the deposit now" }));
+  expect(await screen.findByRole("button", { name: "Pay 4000 with pi_secret" })).toBeVisible();
+  expect(calls.length).toBe(before);
+});
+
+it("tells the guest to book again when the provider cannot pick the payment up later", async () => {
+  render(<OpenResPaymentProvider form={CardForm}><BookingWidget initialDate={date} initialMatch={{ kind: "none" }} /></OpenResPaymentProvider>);
+  await fillAndSubmit();
+  await screen.findByRole("button", { name: "Pay 4000 with pi_secret" });
+  fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
+  expect(await screen.findByText(/Book again to pay the deposit/)).toBeVisible();
+  expect(screen.queryByText("Deposit not paid yet")).toBeNull();
 });

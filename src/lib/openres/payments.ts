@@ -15,4 +15,10 @@ export type PaymentAdapter = {
   refund(id: string): Promise<void>;
   /** Abandon a payment that never succeeded so it cannot be completed later. */
   cancel(id: string): Promise<void>;
+  /**
+   * Optional. The client secret of a payment that has not succeeded yet, so a guest who left the
+   * card form can finish it from their private link while the table is still held. Leave it out
+   * and a guest who abandons the form has to book again.
+   */
+  resume?(id: string): Promise<{ clientSecret: string }>;
 };

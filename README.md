@@ -60,11 +60,12 @@ For venues with fixtures switched on. A guest who books a fixture can say which 
 
 ## Deposits
 
-Off by default, and unavailable until the installation supplies a payment provider. OpenRes bundles none: implement the four-function `PaymentAdapter` (`src/lib/openres/payments.ts`) in `src/config/payments.ts`, and give the booking widget the provider's card form through `OpenResPaymentProvider` (`src/components/openres/payment.tsx`). Card details go from the browser straight to the provider; OpenRes stores an amount, a status and the provider's payment ID.
+Off by default, and unavailable until the installation supplies a payment provider. OpenRes bundles none: implement the four-function `PaymentAdapter` (`src/lib/openres/payments.ts`), plus its optional `resume`, in `src/config/payments.ts`, and give the booking widget the provider's card form through `OpenResPaymentProvider` (`src/components/openres/payment.tsx`). Card details go from the browser straight to the provider; OpenRes stores an amount, a status and the provider's payment ID.
 
 With Settings → Deposits switched on, a manager sets the amount per guest, the smallest party that pays, whether only match bookings pay, the refund cutoff and the minutes allowed to pay.
 
 - The guest sees the deposit and the refund rule before entering their details, then pays in the provider's form. The table is held meanwhile. The reservation is confirmed, and the confirmation sent, only once the server has asked the provider and found the full amount paid.
+- A guest who closes the card form keeps the table until the time to pay runs out, if the adapter implements `resume`. The booking widget shows that deadline and the private link (no email goes out before payment), and the reservation page opens the provider's form again. Coming back does not extend the time. Without `resume`, the guest books again.
 - An unpaid booking stops holding its table when its time runs out. Before it is cancelled the provider is asked once more, so a guest who paid and closed the page is confirmed, not cancelled. If the money arrives after the table went to someone else, it is refunded in full.
 - A guest who cancels before the cutoff shown when they booked is refunded automatically. Later cancellations and no-shows keep the deposit; a manager can refund it anyway. A cancellation from the desk always refunds. A completed visit marks the deposit as applied to the bill.
 - Reservations entered by staff and waitlist requests take no deposit. A deposit does not change if the party size is edited later.
