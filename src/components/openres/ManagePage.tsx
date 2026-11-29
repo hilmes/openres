@@ -9,6 +9,7 @@ import {
   matchLabel,
   moneyLabel,
   matchRequestValue,
+  ONLINE_PARTY_LIMIT,
   STATUS_LABEL,
   timeLabel,
   venueNow,
@@ -280,7 +281,8 @@ export function ManagePage() {
                 <label>
                   Guests
                   <select name="partySize" defaultValue={reservation.partySize}>
-                    {Array.from({ length: 8 }, (_, i) => (
+                    {/* A party staff booked above the online limit keeps its size as an option. */}
+                    {Array.from({ length: Math.max(ONLINE_PARTY_LIMIT, reservation.partySize) }, (_, i) => (
                       <option key={i} value={i + 1}>
                         {i + 1} guests
                       </option>

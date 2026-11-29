@@ -15,6 +15,7 @@ import {
   liveOffer,
   bookingSchema,
   minutes,
+  ONLINE_PARTY_LIMIT,
   timeString,
   settingsSchema,
   STATUSES,
@@ -32,6 +33,9 @@ import { wallTimeToISO } from "./time";
 import { claimOnce, consumeAuthLimit, localMode, readReservation, readReservations, readSettings, withGuestRecords, withInventory } from "./store";
 import { visitorContact } from "./visitors";
 
+function largePartyMessage() {
+  return `For a party of more than ${ONLINE_PARTY_LIMIT}, please contact the venue.`;
+}
 function secret() {
   const key = localMode()
     ? "openres-local-preview-only"
@@ -175,6 +179,7 @@ export async function createReservation(
   now = new Date(),
 ) {
   const input = (actor ? staffCreateSchema : createSchema).parse(raw);
+  if (!actor && input.partySize > ONLINE_PARTY_LIMIT) throw new BookingError(largePartyMessage());
   // Consume outside the inventory transaction: rejected bookings still cost an attempt.
   if (!actor && rateKey) await consumeAuthLimit(
     `booking:${rateKey}`, 8, Date.now() + 3600000,
@@ -385,6 +390,9 @@ export async function updateReservation(
         (input.status && input.status !== "cancelled" && !(input.status === "confirmed" && liveOffer(record, now))))
     )
       throw new BookingError("This action is for staff only.", 403);
+    // A guest can keep a large party staff booked for them, but cannot grow one past the online limit.
+    if (!actor && input.partySize !== undefined && input.partySize !== record.partySize && input.partySize > ONLINE_PARTY_LIMIT)
+      throw new BookingError(largePartyMessage());
     const { teamUpdates: wantsUpdates, ...changes } = input;
     if (actor && wantsUpdates)
       throw new BookingError("Only the guest can ask to hear about their team.", 403);
@@ -492,9 +500,11 @@ export async function updateReservation(
             : next.duration,
           !actor,
         );
+        // Keep the party where it is if that is still free, unless it holds joined tables and one table now fits.
+        const kept = candidates.find((t) => t.id === (record.offer?.tableId ?? record.tableId));
         const table = input.tableId
           ? candidates.find((t) => t.id === input.tableId)
-          : candidates.find((t) => t.id === (record.offer?.tableId ?? record.tableId)) || candidates[0];
+          : kept && (!kept.combined || candidates[0].combined) ? kept : candidates[0];
         if (!table)
           throw new BookingError(
             "No suitable table is free for this visit. Choose another table or time.",

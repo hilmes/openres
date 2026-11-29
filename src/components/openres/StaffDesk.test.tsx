@@ -234,3 +234,20 @@ it("does not label guests with no contact details as first-time visitors", async
   expect(screen.getByText('Visit history unavailable')).toBeVisible();
   expect(screen.queryByText('No prior completed visits')).not.toBeInTheDocument();
 });
+
+it("seats a party too big for the tapped table on the combination that includes it, and shows it on each table", async () => {
+  reservation = { ...reservation, partySize: 9, tableId: "16" };
+  render(<StaffDesk local />);
+  fireEvent.click(await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Choose table on floor" }));
+  // Table 15 seats 6; tapped for nine guests, it is joined with 14 to seat nine.
+  fireEvent.click(screen.getByRole("button", { name: /Table 15, 6 seats/ }));
+  await waitFor(() => expect(mutations).toEqual([expect.objectContaining({ tableId: "14+15" })]));
+  expect(await screen.findByRole("button", { name: /Table 14, 4 seats.*Private Guest, joined with 15/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /Table 15, 6 seats.*Private Guest, joined with 14/ })).toBeVisible();
+  // Staff can move the party between seatings from the assignment list, which names combinations.
+  const assigned = screen.getByLabelText("Assigned table");
+  expect(assigned).toHaveValue("14+15");
+  expect(screen.getByRole("option", { name: "T15+16 · 13 seats · Dining room" })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /^T13 / })).toBeNull();
+});

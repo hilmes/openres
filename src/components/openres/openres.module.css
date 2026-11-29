@@ -2239,6 +2239,8 @@
 .planTable[data-state="reserved"] { border-color: var(--reserved); }
 .planTable[data-state="arrived"] { border-color: var(--warning); }
 .planTable[aria-pressed="true"] { outline-color: var(--accent); }
+/* One party across joined tables. */
+.planTable[data-joined="true"] { border-style: dashed; }
 .railParty[aria-pressed="true"] { background: var(--accent-wash); box-shadow: inset 2px 0 var(--accent); }
 .railParty:hover { background: var(--surface-raised); }
 .railMeta .status { font-family: var(--font-body); }

@@ -22,4 +22,15 @@ export const venue = venueSchema.parse({
     { id: '21', seats: 2, area: 'window', x: .15, y: .86, shape: 'round' },
     { id: '31', seats: 4, area: 'bar', x: .85, y: .86, shape: 'rect' },
   ],
+  // Neighbouring tables staff can push together for one larger party, and what each set then
+  // seats (joining usually loses a place or two at the seam). Used only when no single table
+  // fits. Leave it empty to seat every party at one table.
+  combinations: [
+    { tables: ['11', '12'], seats: 4 },
+    { tables: ['14', '15'], seats: 9 },
+    { tables: ['15', '16'], seats: 13 },
+  ],
+  // The largest party a guest can book online; larger groups are asked to contact the venue.
+  // Staff can still book any party a table or combination seats (13 here).
+  maxPartySize: 12,
 });

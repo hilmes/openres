@@ -5,6 +5,37 @@ import { wallTimeToISO } from './time';
 export const AREAS: Record<string, string> = venue.areas;
 export type Area = string;
 export const TABLES = venue.tables;
+/**
+ * Where a party sits: one table, or a combination of tables the venue joins (venue.combinations).
+ * Its ID is what a reservation stores as tableId: the table ID, or the member IDs in floor order
+ * joined with "+", e.g. "14+15". The ID alone names the tables it holds, so a stored booking
+ * stays readable even if the venue later changes its combinations.
+ */
+export type Seating = { id: string; tables: string[]; seats: number; area: Area; combined: boolean };
+const floorOrder = new Map(TABLES.map((t, i) => [t.id, i]));
+export const SEATINGS: Seating[] = [
+  ...TABLES.map((t) => ({ id: t.id, tables: [t.id], seats: t.seats, area: t.area, combined: false })),
+  ...venue.combinations.map((c) => {
+    const tables = [...c.tables].sort((a, b) => floorOrder.get(a)! - floorOrder.get(b)!);
+    return { id: tables.join("+"), tables, seats: c.seats, area: TABLES.find((t) => t.id === tables[0])!.area, combined: true };
+  }),
+];
+/** The tables a booking or offer holds: its one table, or each table of its combination. */
+export function seatingTables(id: string | null | undefined): string[] {
+  return id ? id.split("+") : [];
+}
+export function seatingFor(id: string | null | undefined) {
+  return SEATINGS.find((s) => s.id === id);
+}
+/** The smallest configured combination that includes this table and seats the party; for tapping one table on the floor. */
+export function combinationWith(tableId: string, partySize: number) {
+  return SEATINGS.filter((s) => s.combined && s.tables.includes(tableId) && s.seats >= partySize)
+    .sort((a, b) => a.seats - b.seats || a.tables.length - b.tables.length)[0];
+}
+/** The largest party a guest can book online. */
+export const ONLINE_PARTY_LIMIT = venue.maxPartySize;
+/** The largest party anyone can book: staff can seat any party a table or combination fits. */
+export const PARTY_LIMIT = Math.max(venue.maxPartySize, ...SEATINGS.map((s) => s.seats));
 export const STATUSES = [
   "confirmed",
   "arrived",
@@ -207,7 +238,8 @@ export const bookingSchema = z.object({
   id: z.string().uuid(),
   date: dateSchema,
   time: timeSchema,
-  partySize: z.number().int().min(1).max(8),
+  // Guests are held to ONLINE_PARTY_LIMIT when they book or edit; staff can go up to PARTY_LIMIT.
+  partySize: z.number().int().min(1).max(PARTY_LIMIT),
   area: areaSchema.default("any"),
   name: z.string().trim().min(2).max(100),
   email: z
@@ -241,7 +273,7 @@ export const depositSchema = z.object({
   /** Per guest, integer minor units (cents). */
   perGuest: z.number().int().min(100).max(50000),
   /** Smallest party that pays a deposit. */
-  minParty: z.number().int().min(1).max(8),
+  minParty: z.number().int().min(1).max(PARTY_LIMIT),
   /** Only bookings that picked a fixture pay a deposit. */
   fixturesOnly: z.boolean(),
   /** A guest who cancels at least this many hours before the visit is refunded. */
@@ -400,6 +432,11 @@ export function moneyLabel(amount: number, currency: string) {
 export function liveOffer(r: Pick<Reservation, "status" | "offer">, now = new Date()) {
   return r.status === "waitlisted" && !!r.offer && Date.parse(r.offer.expiresAt) > now.getTime();
 }
+/**
+ * Every seating that can take this party: single tables first (smallest that fits), then
+ * combinations, so a party is only given joined tables when no single table fits, or when
+ * staff ask for a combination by its ID. A seating is free only if each of its tables is.
+ */
 export function availableTables(
   input: Pick<BookingInput, "date" | "time" | "partySize" | "area">,
   reservations: Reservation[],
@@ -409,41 +446,51 @@ export function availableTables(
   duration = settings.duration,
   /** Guests cannot book a table held for a waitlist offer; staff can, and the offer then fails at confirmation. */
   respectOffers = true,
-) {
+): Seating[] {
   const start = minutes(input.time),
     end = start + duration;
   const clock = venueNow(now);
-  return TABLES.filter(
-    (t) =>
-      t.seats >= input.partySize &&
-      !settings.disabledTables.includes(t.id) &&
-      (input.area === "any" || input.area === t.area),
-  )
-    .filter(
-      (t) =>
-        !reservations.some((r) => {
-          if (respectOffers && r.id !== ignoreId && r.offer?.tableId === t.id && liveOffer(r, now))
-            return r.date === input.date && start < minutes(r.time) + r.duration && end > minutes(r.time);
-          if (
-            r.id === ignoreId ||
-            depositLapsed(r, now) ||
-            r.tableId !== t.id ||
-            !["confirmed", "arrived", "seated"].includes(r.status)
-          )
-            return false;
-          if (r.date !== input.date)
-            return r.status === "seated" && r.date < input.date;
-          const occupiedUntil =
-            r.status === "seated" && r.date <= clock.date
-              ? Math.max(
-                  minutes(r.time) + r.duration,
-                  r.date === clock.date ? clock.minutes + 15 : 1440,
-                )
-              : minutes(r.time) + r.duration;
-          return start < occupiedUntil && end > minutes(r.time);
-        }),
+  // The tables taken during this visit, by any booking, seated party or live offer.
+  const busy = new Set<string>();
+  for (const r of reservations) {
+    if (respectOffers && r.id !== ignoreId && r.offer && liveOffer(r, now)) {
+      if (r.date === input.date && start < minutes(r.time) + r.duration && end > minutes(r.time))
+        for (const id of seatingTables(r.offer.tableId)) busy.add(id);
+      continue;
+    }
+    if (
+      r.id === ignoreId ||
+      depositLapsed(r, now) ||
+      !r.tableId ||
+      !["confirmed", "arrived", "seated"].includes(r.status)
     )
-    .sort((a, b) => a.seats - b.seats || Number(a.id) - Number(b.id));
+      continue;
+    let overlaps: boolean;
+    if (r.date !== input.date) overlaps = r.status === "seated" && r.date < input.date;
+    else {
+      const occupiedUntil =
+        r.status === "seated" && r.date <= clock.date
+          ? Math.max(
+              minutes(r.time) + r.duration,
+              r.date === clock.date ? clock.minutes + 15 : 1440,
+            )
+          : minutes(r.time) + r.duration;
+      overlaps = start < occupiedUntil && end > minutes(r.time);
+    }
+    if (overlaps) for (const id of seatingTables(r.tableId)) busy.add(id);
+  }
+  return SEATINGS.filter(
+    (s) =>
+      s.seats >= input.partySize &&
+      (input.area === "any" || input.area === s.area) &&
+      s.tables.every((id) => !busy.has(id) && !settings.disabledTables.includes(id)),
+  ).sort(
+    (a, b) =>
+      Number(a.combined) - Number(b.combined) ||
+      a.seats - b.seats ||
+      a.tables.length - b.tables.length ||
+      Number(a.tables[0]) - Number(b.tables[0]),
+  );
 }
 export function availability(
   date: string,

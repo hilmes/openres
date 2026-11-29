@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ManagePage } from "./ManagePage";
+import { addDays, venueNow } from "@/lib/openres/model";
 
 const id = "550e8400-e29b-41d4-a716-446655440000";
-const base = { id, date: "2026-11-21", time: "18:00", partySize: 2, area: "any", duration: 90, name: "Sample Guest", email: "guest@example.com", phone: "", notes: "", occasion: "", source: "online", createdAt: "", updatedAt: "", version: 2, match: { kind: "none" } };
+// A week ahead of the venue's today: the edit form refuses dates in the past.
+const visitDate = addDays(venueNow().date, 7);
+const base = { id, date: visitDate, time: "18:00", partySize: 2, area: "any", duration: 90, name: "Sample Guest", email: "guest@example.com", phone: "", notes: "", occasion: "", source: "online", createdAt: "", updatedAt: "", version: 2, match: { kind: "none" } };
 let sent: { url: string; method?: string; body?: unknown }[];
 function serve(first: unknown, afterPatch?: unknown) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
@@ -37,7 +40,7 @@ it("shows the plain waitlist message with no offer or once the offer has lapsed"
 });
 
 it("lets a guest change the team they are with and stop team emails from their link", async () => {
-  const fixture = { id: "match-1", date: "2026-11-21", time: "18:00", home: "Arsenal", away: "Chelsea", competition: "PL" };
+  const fixture = { id: "match-1", date: visitDate, time: "18:00", home: "Arsenal", away: "Chelsea", competition: "PL" };
   const booked = { ...base, status: "confirmed", match: { kind: "fixture", fixture, side: "home" }, teamUpdates: { team: "Arsenal" } };
   serve(booked, { ...booked, version: 3, match: { kind: "fixture", fixture, side: "away" }, teamUpdates: undefined });
   render(<ManagePage />);
