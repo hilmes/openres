@@ -20,6 +20,7 @@ import {
   bookingSchema,
   DEFAULT_SETTINGS,
   guestReservation,
+  PARTY_LIMIT,
   TABLES,
   venueNow,
   type Settings,
@@ -281,7 +282,7 @@ describe("OpenRes inventory and persistence", () => {
     await expect(
       createReservation(input(), undefined, undefined, now),
     ).rejects.toThrow("not open");
-    expect(bookingSchema.safeParse(input({ partySize: 9 })).success).toBe(
+    expect(bookingSchema.safeParse(input({ partySize: PARTY_LIMIT + 1 })).success).toBe(
       false,
     );
     const mondayClosed = config();

@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import {
   AREAS,
   NO_DEPOSIT,
+  ONLINE_PARTY_LIMIT,
   TABLES,
   timeString,
   type Settings,
@@ -249,7 +250,7 @@ export function SettingsPanel({
           </label>
           <label>
             Smallest party that pays
-            <input type="number" min={1} max={8} disabled={!deposit.enabled} value={deposit.minParty}
+            <input type="number" min={1} max={ONLINE_PARTY_LIMIT} disabled={!deposit.enabled} value={deposit.minParty}
               onChange={(e) => change({ deposit: { ...deposit, minParty: Number(e.target.value) } })} required />
           </label>
           <label>

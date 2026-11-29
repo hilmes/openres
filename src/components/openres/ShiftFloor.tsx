@@ -3,8 +3,8 @@ import { venue } from "@/config/venue";
 import { CalendarDays, Plus, Users } from "lucide-react";
 import {
   AREAS,
-  TABLES,
   STATUS_LABEL,
+  seatingFor,
   matchLabel,
   timeLabel,
   type Reservation,
@@ -46,8 +46,9 @@ export function ShiftFloor({
   onWalkIn: (tableId?: string) => void;
   onCancelAssignment: () => void;
 }) {
-  const table = TABLES.find((t) => t.id === tableId);
-  const current = table && tableReservationAt(reservations, table.id, time);
+  // A table, or a party's joined tables, picked on the floor or by selecting the party.
+  const table = seatingFor(tableId);
+  const current = table && table.tables.map((id) => tableReservationAt(reservations, id, time)).find(Boolean);
   return (
     <div className={styles.shiftFloor}>
       <section className={styles.arrivalRail} aria-label="Service guest list">
@@ -132,13 +133,13 @@ export function ShiftFloor({
         {table && !assigning && (
           <div className={styles.tableStrip}>
             <div>
-              <strong>Table {table.id}</strong>
+              <strong>{table.combined ? "Tables" : "Table"} {table.id}</strong>
               <span>
-                {table.seats} seats · {AREAS[table.area]}
+                {table.seats} seats · {AREAS[table.area]}{table.combined ? " · joined" : ""}
                 {current ? ` · ${STATUS_LABEL[current.status]}` : ""}
               </span>
             </div>
-            {!current && !settings.disabledTables.includes(table.id) && (
+            {!current && !table.tables.some((id) => settings.disabledTables.includes(id)) && (
               <button
                 className={styles.primaryButton}
                 onClick={() => onWalkIn(table.id)}

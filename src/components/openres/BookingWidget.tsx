@@ -11,6 +11,7 @@ import { ArrowUpRight, CalendarDays, ChevronRight, Users } from "lucide-react";
 import {
   addDays,
   AREAS,
+  ONLINE_PARTY_LIMIT,
   depositDue,
   moneyLabel,
   dateLabel,
@@ -80,7 +81,8 @@ export function BookingWidget({
       ? initialMatch.fixture.date
       : initialDate || today,
   );
-  const [partySize, setPartySize] = useState(initialPartySize);
+  // A host site may prefill a size larger than guests can book online; offer the largest that is.
+  const [partySize, setPartySize] = useState(Math.min(Math.max(1, initialPartySize), ONLINE_PARTY_LIMIT));
   const [area, setArea] = useState<Area | "any">("any");
   const [timePreference, setTimePreference] = useState(
     initialMatch?.kind === "fixture" ? initialMatch.fixture.time : initialTime,
@@ -276,7 +278,7 @@ export function BookingWidget({
                   value={partySize}
                   onChange={(e) => setPartySize(Number(e.target.value))}
                 >
-                  {Array.from({ length: 8 }, (_, i) => (
+                  {Array.from({ length: ONLINE_PARTY_LIMIT }, (_, i) => (
                     <option key={i} value={i + 1}>
                       {i + 1} {i ? "guests" : "guest"}
                     </option>
@@ -411,7 +413,7 @@ export function BookingWidget({
               </div>
             )}
             <p className={styles.bookingFoot}>
-              For parties of more than 8, <a href={`mailto:${venue.contactEmail}`}>contact the venue</a>.{" "}
+              For parties of more than {ONLINE_PARTY_LIMIT}, <a href={`mailto:${venue.contactEmail}`}>contact the venue</a>.{" "}
               <a href={`mailto:${venue.contactEmail}`}>Need help?</a>
             </p>
           </section>

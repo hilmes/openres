@@ -5,7 +5,7 @@ OpenRes is a Next.js/React application for one venue per installation. All UI br
 ## Layers
 
 - `src/components/openres`: embeddable guest booking, guest management and staff operations. The default staff view pairs the floor with the service list. Other/Skip follow the fixture list when that feature is enabled.
-- `src/lib/openres/model.ts`: input validation, availability, table fit, transition rules and guest response projection.
+- `src/lib/openres/model.ts`: input validation, availability, table fit, transition rules and guest response projection. `SEATINGS` lists each table and each configured combination as one seating.
 - `src/lib/openres/service.ts`: private-key-authorized idempotent creation, optimistic version checks, atomic table allocation and source/change provenance.
 - `src/lib/openres/store.ts`: SQLite demo storage and standard PostgreSQL persistence. Production mutations use `BEGIN`, a transaction-scoped advisory lock and `COMMIT`/`ROLLBACK` on the same connection.
 - `src/lib/openres/auth.ts`: individual staff/manager accounts, hashed session tokens, expiry, revocation and distributed login limits. `password.ts` uses Node's asynchronous scrypt with random salts and constant-time comparison.
@@ -17,6 +17,8 @@ OpenRes is a Next.js/React application for one venue per installation. All UI br
 `openres_reservations` stores the operational record plus application provenance; `openres_settings` stores current service/inventory policy; `openres_limits` stores expiring booking/login counters; `openres_sessions` stores hashed staff sessions; `openres_access_audit` records manager reads/exports, settings changes and sign-ins.
 
 The service desk derives contact-based visit summaries directly from retained completed reservations using indexed aggregate queries. It returns only count, last visit date and match method; historical contacts and notes are not returned. Email takes precedence over phone, and a missing contact never falls back to name matching. The manager-only guest book remains a separate minimized view.
+
+A reservation's `tableId` names a seating: a table (`"15"`) or a combination, whose ID is its member tables in floor order joined with `+` (`"14+15"`). `seatingTables` splits it, so a stored booking says which tables it holds without consulting the current configuration. `availableTables` gathers every table a booking, seated party or live offer holds during the visit, then returns the seatings whose tables are all free and enabled: single tables first, combinations only after them, so automatic allocation joins tables only when no single table fits. Every allocation still runs under the inventory lock, which is what keeps two parties off one member table. Guests are held to `venue.maxPartySize` when they book or raise a party; staff can book up to the largest seating.
 
 Availability reads do not acquire the inventory write lock; they are advisory, and every mutation rechecks allocation atomically. A bounded cache stores timezone conversion results only, never guest data or booking availability.
 
@@ -48,4 +50,4 @@ The application is MIT licensed. Dependency licenses remain their own and are re
 
 ## Known first-release work
 
-Individually expiring guest links, passkeys/SSO, multi-venue isolation, table combinations, overnight service, notification channels beyond email, and writing deposits to a point of sale, are not implemented. A retention period and physical tablet acceptance testing must precede a live venue rollout. These limits are surfaced in the README rather than represented as completed features.
+Individually expiring guest links, passkeys/SSO, multi-venue isolation, overnight service, notification channels beyond email, and writing deposits to a point of sale, are not implemented. A retention period and physical tablet acceptance testing must precede a live venue rollout. These limits are surfaced in the README rather than represented as completed features.

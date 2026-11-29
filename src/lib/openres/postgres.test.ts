@@ -42,6 +42,14 @@ describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
     expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
     expect((await client.query('SELECT COUNT(*)::int AS count FROM openres_reservations')).rows[0].count).toBe(1);
   });
+  it('never gives a table to two parties when one of them needs it as part of a combination',async()=>{
+    // With the 8-top offline, a party of 9 needs tables 14+15 and a party of 6 needs 15.
+    await updateSettings({...DEFAULT_SETTINGS,enabled:true,disabledTables:['16']},'manager');
+    const input=(partySize:number)=>({id:randomUUID(),requestKey:randomUUID(),date:'2026-11-14',time:'18:00',partySize,name:'Synthetic Guest',email:`${randomUUID()}@example.com`});
+    const results=await Promise.allSettled([createReservation(input(9),undefined,undefined,now),createReservation(input(6),undefined,undefined,now),createReservation(input(9),undefined,undefined,now)]);
+    expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
+    expect((await client.query('SELECT COUNT(*)::int AS count FROM openres_reservations')).rows[0].count).toBe(1);
+  });
   it('stores hashed staff sessions and revokes them on lock',async()=>{
     const passwordHash=await hashPassword('synthetic-postgres-password');
     vi.stubEnv('OPENRES_STAFF_USERS',JSON.stringify([{id:'host',role:'staff',passwordHash}]));

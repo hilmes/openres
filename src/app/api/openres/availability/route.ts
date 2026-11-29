@@ -4,6 +4,7 @@ import {
   availability,
   areaSchema,
   dateSchema,
+  ONLINE_PARTY_LIMIT,
   venueNow,
 } from "@/lib/openres/model";
 import { handle, json } from "@/lib/openres/http";
@@ -17,7 +18,7 @@ export async function GET(request: Request) {
       .number()
       .int()
       .min(1)
-      .max(8)
+      .max(ONLINE_PARTY_LIMIT)
       .parse(params.get("partySize") || 2);
     const area = areaSchema.parse(params.get("area") || "any");
     const { settings, reservations } = await readAvailabilityInventory(date);

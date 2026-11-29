@@ -39,6 +39,11 @@ import {
   moneyLabel,
   STATUS_LABEL,
   TABLES,
+  combinationWith,
+  PARTY_LIMIT,
+  SEATINGS,
+  seatingFor,
+  seatingTables,
   timeLabel,
   timeString,
   TRANSITIONS,
@@ -147,7 +152,7 @@ function NewReservation({
       <form className={styles.bookingForm} onSubmit={submit}>
         {tableId && (
           <p className={styles.assignPrompt}>
-            Table {tableId} · {TABLES.find((t) => t.id === tableId)?.seats}{" "}
+            {seatingFor(tableId)?.combined ? "Tables" : "Table"} {tableId} · {seatingFor(tableId)?.seats}{" "}
             seats
           </p>
         )}
@@ -167,7 +172,7 @@ function NewReservation({
           <label>
             Party size
             <select name="partySize" defaultValue="2">
-              {Array.from({ length: 8 }, (_, i) => (
+              {Array.from({ length: PARTY_LIMIT }, (_, i) => (
                 <option key={i} value={i + 1}>
                   {i + 1} guests
                 </option>
@@ -511,7 +516,8 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
             : status === "all"
               ? r.status !== "waitlisted"
               : r.status === status) &&
-        (view === "floor" || !tableFilter || r.tableId === tableFilter) &&
+        // A party on joined tables shows under each of them.
+        (view === "floor" || !tableFilter || seatingTables(r.tableId).some((id) => seatingTables(tableFilter).includes(id))) &&
         `${r.name} ${r.email} ${r.phone}`
           .toLowerCase()
           .includes(search.toLowerCase()),
@@ -605,8 +611,11 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
   async function selectTable(id: string) {
     setTableFilter(id);
     if (assigning && selected) {
+      // A party too big for the tapped table goes to the smallest combination that includes it.
+      const table = TABLES.find((t) => t.id === id);
+      const seating = table && table.seats < selected.partySize ? combinationWith(id, selected.partySize)?.id ?? id : id;
       await update({
-        tableId: id,
+        tableId: seating,
         ...(selected.status === "waitlisted" ? { status: "seated" } : {}),
       });
       return;
@@ -920,7 +929,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                       className={styles.clearFilter}
                       onClick={() => setTableFilter(null)}
                     >
-                      Table {tableFilter} <X size={14} />
+                      {seatingTables(tableFilter).length > 1 ? "Tables" : "Table"} {tableFilter} <X size={14} />
                     </button>
                   )}
                   <div
@@ -976,7 +985,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                                     {!!data?.visitSummaries?.[r.id]?.completedVisits && <span className={styles.returning}>Returning · {data.visitSummaries[r.id].completedVisits} prior visits</span>}
                                     {r.occasion && <em>{r.occasion}</em>}
                                     {r.payment && ["pending", "paid"].includes(r.payment.status) && <span className={styles.returning}>Deposit {r.payment.status === "paid" ? "paid" : "not yet paid"}</span>}
-                                    {liveOffer(r) && <span className={styles.returning}>Table {r.offer!.tableId} offered until {offerTime(r.offer!.expiresAt)}</span>}
+                                    {liveOffer(r) && <span className={styles.returning}>{seatingTables(r.offer!.tableId).length > 1 ? "Tables" : "Table"} {r.offer!.tableId} offered until {offerTime(r.offer!.expiresAt)}</span>}
                                   </strong>
                                   <small>
                                     {(r.match && r.match.kind !== "none"
@@ -1039,7 +1048,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                                   {reservations
                                     .filter(
                                       (r) =>
-                                        r.tableId === t.id &&
+                                        seatingTables(r.tableId).includes(t.id) &&
                                         !["cancelled", "no_show"].includes(
                                           r.status,
                                         ),
@@ -1161,8 +1170,8 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                                 update({ tableId: e.target.value })
                               }
                             >
-                              {TABLES.filter(
-                                (t) => t.seats >= selected.partySize,
+                              {SEATINGS.filter(
+                                (t) => t.seats >= selected.partySize || t.id === selected.tableId,
                               ).map((t) => (
                                 <option key={t.id} value={t.id}>
                                   T{t.id} · {t.seats} seats · {AREAS[t.area]}

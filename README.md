@@ -22,6 +22,15 @@ Demo mode uses synthetic reservations in an ignored SQLite file, binds to loopba
 
 Edit [`src/config/venue.ts`](src/config/venue.ts): venue name/contact details, IANA timezone, public links, seating areas and tables. Table positions are normalized coordinates between 0 and 1. The included floor is an original generic example, not a real venue's drawing. Configuration validation catches duplicate table IDs and invalid zones/areas. Rebuild after configuration changes; review active reservations before changing table IDs or capacities.
 
+### Joined tables and large parties
+
+List the tables your staff push together in `combinations`, with how many each set seats once joined, and set `maxPartySize` to the largest party guests may book online (8 if you leave it out). With no combinations, every party sits at one table, as before.
+
+- A party gets joined tables only when no free single table can seat it; otherwise the smallest single table that fits, as before. A combination is free only while every one of its tables is, and booking it holds each of them until the party cancels or the visit is completed.
+- Staff can book any party a table or combination seats. On the floor, tapping one table for a party too big for it picks the smallest combination that includes it. The Assigned table list names combinations (`T14+15 · 9 seats`), and a party is moved between seatings from there. Joined tables show the party on each table with a dashed outline.
+- A booking stores the combination as its table, for example `14+15`, in the desk, history and CSV. Table IDs therefore cannot contain `+`. All tables in a combination must be in the same seating area, and the set must seat more than its largest table.
+- A guest can keep a party size staff booked above the online limit, but cannot raise a party past it.
+
 Ordinary reservations go straight to date, party size and time. Sports-oriented venues can enable `features.fixtures` and populate [`src/config/fixtures.ts`](src/config/fixtures.ts). Then guests choose a fixture, **+ OTHER** or **SKIP**, with Other/Skip below the fixture list. `BookingWidget` also accepts `fixtures`, `initialMatch`, date/party/time prefills and `onBooked` for calendar integration. A host site that mounts the components under its own routes wraps them in `OpenResPathsProvider` (`src/components/openres/paths.tsx`) to set the booking, management, staff and API paths; a standalone installation needs nothing.
 
 ## Visual theme
@@ -122,6 +131,6 @@ Custom guest booking integrations must send an independently generated UUID `req
 
 ## Current scope
 
-This is an initial implementation, not full feature parity with a commercial reservation platform. Bookings support 1–8 guests and one table per party, with service windows that finish within the same venue date. SMS, combined tables, multi-venue tenancy and passkeys/SSO are not included. No offline guest-data cache is used; booking and table changes require a connection. Physical iPad/browser acceptance testing is required before venue rollout.
+This is an initial implementation, not full feature parity with a commercial reservation platform. Online bookings support up to the venue's `maxPartySize` (8 by default), at one table or at tables the venue lists as joinable, with service windows that finish within the same venue date. SMS, multi-venue tenancy and passkeys/SSO are not included. No offline guest-data cache is used; booking and table changes require a connection. Physical iPad/browser acceptance testing is required before venue rollout.
 
 MIT licensed. Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
