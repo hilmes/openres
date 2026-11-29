@@ -67,7 +67,8 @@ describe("retention period", () => {
 
     const row = stored(old.id);
     expect(row.email).toBe("");
-    expect(row.payload).not.toMatch(/dana|Dana|555|shellfish|Regular|Birthday|cousin/);
+    expect(row.payload).not.toContain(old.phone);
+    expect(row.payload).not.toMatch(/dana|Dana|shellfish|Regular|Birthday|cousin/);
     const record = JSON.parse(row.payload) as Reservation;
     expect(record).toMatchObject({ name: FORMER_GUEST, email: "", phone: "", notes: "", staffNotes: "", occasion: "", match: { kind: "none" }, date: "2026-09-01", time: "18:00", partySize: 2, tableId: "11", status: "completed", source: "online", version: 4 });
     expect(record.requestKeyHash).toBeUndefined();
@@ -129,7 +130,12 @@ describe("erasing one guest on request", () => {
     const visits = [seed({ date: "2026-11-01" }), seed({ date: "2025-03-01", email: " Dana@Example.com " }), seed({ status: "no_show" })];
     const other = seed({ email: "someone.else@example.com", name: "Dana Example" });
     expect(await eraseGuest(visits[0].id, "manager-1", now)).toEqual({ erased: 3 });
-    for (const visit of visits) expect(stored(visit.id).payload).not.toMatch(/dana|Dana|555/i);
+    for (const visit of visits) {
+      const { payload } = stored(visit.id);
+      expect(payload).not.toContain(visit.phone);
+      expect(payload).not.toMatch(/dana/i);
+      expect(JSON.parse(payload).phone).toBe("");
+    }
     expect((await readReservation(other.id))?.email).toBe("someone.else@example.com");
     expect(audit()).toEqual([{ actor: "manager-1", action: "guest_erasure", scope: "records=3; matched=email" }]);
     await expect(eraseGuest(visits[0].id, "manager-1", now)).rejects.toMatchObject({ status: 409 });
@@ -157,8 +163,11 @@ describe("erasing one guest on request", () => {
 });
 
 it("anonymizing is a pure projection that leaves the original untouched", () => {
-  const record = seed();
+  const record = seed({ id: "00000555-0000-4000-8000-000000000001" });
   const next = anonymized(record, "System", now);
   expect(record.email).toBe("dana@example.com");
-  expect(JSON.stringify(next)).not.toMatch(/dana@example|555|shellfish/);
+  expect(next.id).toBe(record.id);
+  expect(next.phone).toBe("");
+  expect(JSON.stringify(next)).not.toContain(record.phone);
+  expect(JSON.stringify(next)).not.toMatch(/dana@example|shellfish/);
 });
