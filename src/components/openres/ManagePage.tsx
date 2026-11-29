@@ -17,8 +17,14 @@ import {
 } from "@/lib/openres/model";
 import { api, Brand, downloadCalendar, ErrorMessage, Modal } from "./shared";
 import { usePaths } from "./paths";
+import { PaymentSlot } from "./payment";
 import styles from "./openres.module.css";
 
+function paidNotice(emailed: boolean) {
+  return emailed
+    ? "Deposit paid. Your reservation is confirmed and we’ve emailed the details."
+    : "Deposit paid. Your reservation is confirmed. Email was not sent; keep this link for your records.";
+}
 export function ManagePage() {
   const paths = usePaths();
   const [key, setKey] = useState({ id: "", token: "" });
@@ -28,6 +34,9 @@ export function ManagePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<"edit" | "cancel" | null>(null);
+  // The server says whether an unpaid deposit can still be paid here; the card form, once it is.
+  const [payable, setPayable] = useState(false);
+  const [paying, setPaying] = useState<{ clientSecret: string; amount: number; currency: string; expiresAt?: string } | null>(null);
   const [loadedAt] = useState(() => Date.now());
   useEffect(() => {
     const [id, token] = window.location.hash.slice(1).split(".");
@@ -41,14 +50,17 @@ export function ManagePage() {
     }
     setKey({ id, token });
     const controller = new AbortController();
-    api<{ reservation: GuestReservation }>(
+    api<{ reservation: GuestReservation; depositPayable?: boolean }>(
       `${paths.api}/reservations/${id}`,
       {
         headers: { Authorization: `Bearer ${token}` },
         signal: controller.signal,
       },
     )
-      .then((data) => setReservation(data.reservation))
+      .then((data) => {
+        setReservation(data.reservation);
+        setPayable(!!data.depositPayable);
+      })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.message);
       })
@@ -84,6 +96,64 @@ export function ManagePage() {
       setBusy(false);
     }
   }
+  /** After a refusal that changed the booking (time ran out, money refunded): show it as it now stands. */
+  async function refresh() {
+    setPaying(null);
+    setPayable(false);
+    const fresh = await api<{ reservation: GuestReservation; depositPayable?: boolean }>(`${paths.api}/reservations/${key.id}`, { headers: { Authorization: `Bearer ${key.token}` } }).catch(() => null);
+    if (fresh) {
+      setReservation(fresh.reservation);
+      setPayable(!!fresh.depositPayable);
+    }
+  }
+  /** Ask for the unfinished payment back. If it went through meanwhile, the booking is simply confirmed. */
+  async function resumeDeposit() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await api<{ reservation: GuestReservation; emailed: boolean; payment?: NonNullable<typeof paying> }>(`${paths.api}/reservations/${key.id}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key.token}` },
+        body: JSON.stringify({ resume: true }),
+      });
+      setReservation(data.reservation);
+      if (data.payment) setPaying(data.payment);
+      else {
+        setPayable(false);
+        if (data.reservation.payment?.status === "paid") setNotice(paidNotice(data.emailed));
+      }
+    } catch (e) {
+      setError((e as Error).message);
+      // The time ran out or the provider cannot resume.
+      if ((e as { status?: number }).status === 409) await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  /** The provider's form finished. The server asks the provider before confirming anything. */
+  async function depositPaid() {
+    setBusy(true);
+    setError("");
+    try {
+      const data = await api<{ reservation: GuestReservation; emailed: boolean }>(`${paths.api}/reservations/${key.id}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key.token}` },
+        body: "{}",
+      });
+      setReservation(data.reservation);
+      setPaying(null);
+      setPayable(false);
+      setNotice(paidNotice(data.emailed));
+    } catch (e) {
+      setError((e as Error).message);
+      // The money arrived after the table was released and has been refunded.
+      if ((e as { status?: number }).status === 409) await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
   function edit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
@@ -104,6 +174,8 @@ export function ManagePage() {
   const offerUntil = reservation?.offer && Date.parse(reservation.offer.expiresAt) > loadedAt
     ? new Date(reservation.offer.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })
     : "";
+  const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone }) : "");
+  const payUntil = payable ? clock(reservation?.payment?.expiresAt) : "";
   return (
     <div className={styles.guest} data-openres-private>
       <header className={styles.guestHeader}>
@@ -115,7 +187,7 @@ export function ManagePage() {
       <main className={styles.manage}>
         <span className={styles.eyebrow}>YOUR RESERVATION</span>
         <h1>Your reservation</h1>
-        <ErrorMessage error={dialog ? "" : error} />
+        <ErrorMessage error={dialog || paying ? "" : error} />
         {loading && <p>Finding your reservation…</p>}
         {reservation && (
           <div className={styles.manageCard}>
@@ -152,7 +224,9 @@ export function ManagePage() {
               <p>
                 {moneyLabel(reservation.payment.amount, reservation.payment.currency)} deposit:{" "}
                 {({
-                  pending: "not completed. This booking is released if it is not paid. Book again to pay.",
+                  pending: payUntil
+                    ? `not paid yet. Your table is held until ${payUntil}; after that it is released.`
+                    : "not completed. This booking is released if it is not paid. Book again to pay.",
                   paid: `paid. It comes off your bill. Refunded if you cancel before ${new Date(reservation.payment.refundableUntil).toLocaleString(venue.locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })}.`,
                   applied: "applied to your bill.",
                   refunded: "refunded.",
@@ -160,6 +234,16 @@ export function ManagePage() {
                   void: "not taken.",
                 })[reservation.payment.status]}
               </p>
+            )}
+            {payUntil && reservation.payment?.status === "pending" && (
+              <div className={styles.success} role="status">
+                <span>
+                  <strong>Finish paying to keep this table.</strong> You have not been charged.
+                </span>
+                <button className={styles.primaryButton} disabled={busy} onClick={() => void resumeDeposit()}>
+                  {busy && !paying ? "Opening payment…" : "Pay the deposit"}
+                </button>
+              </div>
             )}
             {reservation.notes && (
               <div className={styles.guestNote}>
@@ -213,6 +297,20 @@ export function ManagePage() {
             <Check size={16} />
             {notice}
           </p>
+        )}
+        {paying && reservation && (
+          <Modal busy={busy} title="Pay your deposit" onClose={() => { if (!busy) setPaying(null); }}>
+            <div className={styles.bookingForm}>
+              <div className={styles.bookingSummary}>
+                <strong>{moneyLabel(paying.amount, paying.currency)} deposit</strong>
+                <span>{dateLabel(reservation.date)} · {timeLabel(reservation.time)} · {reservation.partySize} guests</span>
+                <small>Your table is held until {clock(paying.expiresAt)}. The deposit comes off your bill.</small>
+              </div>
+              <ErrorMessage error={error} />
+              <PaymentSlot clientSecret={paying.clientSecret} amount={paying.amount} currency={paying.currency} onPaid={() => void depositPaid()} onError={setError}
+                fallback={<p role="alert" className={styles.error}>Card payment is not set up here. Please contact the venue.</p>} />
+            </div>
+          </Modal>
         )}
         {dialog && reservation && (
           <Modal

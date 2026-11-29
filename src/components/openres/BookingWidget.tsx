@@ -40,7 +40,7 @@ type Availability = {
   local: boolean;
   deposit?: Settings["deposit"] & { currency: string };
 };
-type PaymentStep = Receipt & { payment: { clientSecret: string; amount: number; currency: string; expiresAt?: string } };
+type PaymentStep = Receipt & { payment: { clientSecret: string; amount: number; currency: string; expiresAt?: string; resumable?: boolean } };
 type Receipt = {
   reservation: GuestReservation;
   token: string;
@@ -96,6 +96,8 @@ export function BookingWidget({
   } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [paying, setPaying] = useState<PaymentStep | null>(null);
+  // A guest who closed the card form while the provider can resume it: their table is still held.
+  const [held, setHeld] = useState<PaymentStep | null>(null);
   const [busy, setBusy] = useState(false);
   const [bookingError, setBookingError] = useState("");
   const [notice, setNotice] = useState("");
@@ -214,8 +216,13 @@ export function BookingWidget({
     )
     .slice(0, showAll ? undefined : 9)
     .sort((a, b) => a.time.localeCompare(b.time));
-  const managementLink = receipt
-    ? `${typeof window !== "undefined" ? window.location.origin : ""}${paths.manage}#${receipt.reservation.id}.${receipt.token}`
+  const linkTo = (step: Receipt | null) =>
+    step
+      ? `${typeof window !== "undefined" ? window.location.origin : ""}${paths.manage}#${step.reservation.id}.${step.token}`
+      : "";
+  const managementLink = linkTo(receipt);
+  const heldUntil = held?.payment.expiresAt
+    ? new Date(held.payment.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })
     : "";
   return (
     <div
@@ -539,7 +546,12 @@ export function BookingWidget({
         </Modal>
       )}
       {paying && (
-        <Modal busy={busy} title="Pay your deposit" onClose={() => { if (!busy) { setPaying(null); setNotice("Your table is held for a few minutes. Book again to pay the deposit."); } }}>
+        <Modal busy={busy} title="Pay your deposit" onClose={() => {
+          if (busy) return;
+          if (paying.payment.resumable) setHeld(paying);
+          else setNotice("Your table is held for a few minutes. Book again to pay the deposit.");
+          setPaying(null);
+        }}>
           <div className={styles.bookingForm}>
             <div className={styles.bookingSummary}>
               <strong>{moneyLabel(paying.payment.amount, paying.payment.currency)} deposit</strong>
@@ -549,6 +561,31 @@ export function BookingWidget({
             <ErrorMessage error={bookingError} />
             <PaymentSlot clientSecret={paying.payment.clientSecret} amount={paying.payment.amount} currency={paying.payment.currency} onPaid={paid} onError={setBookingError}
               fallback={<p role="alert" className={styles.error}>Card payment is not set up here. Please contact the venue.</p>} />
+          </div>
+        </Modal>
+      )}
+      {held && (
+        <Modal title="Your table is held" onClose={() => setHeld(null)}>
+          <div className={styles.receipt}>
+            <h3>Deposit not paid yet</h3>
+            <p>
+              {dateLabel(held.reservation.date)} · {timeLabel(held.reservation.time)}
+              <br />
+              {held.reservation.partySize} guests · {venue.name}
+            </p>
+            <p>We are holding your table until {heldUntil}. You have not been charged. After that the table is released.</p>
+            <p className={styles.finePrint}>
+              To pay later, keep your private link: it is the way back to this booking, and no email is sent until the deposit is paid.
+            </p>
+            <button className={styles.primaryButton} onClick={() => { setPaying(held); setHeld(null); }}>
+              Pay the deposit now
+            </button>
+            <button className={styles.secondaryButton} onClick={() => copyLink(linkTo(held))}>
+              Copy private reservation link
+            </button>
+            <a href={linkTo(held)} className={styles.textButton}>
+              Open your reservation <ArrowUpRight size={16} />
+            </a>
           </div>
         </Modal>
       )}

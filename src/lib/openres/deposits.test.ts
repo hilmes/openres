@@ -10,7 +10,7 @@ vi.mock("server-only", () => ({}));
 /** A stand-in provider: payments live in memory and "the guest pays" by flipping a flag. */
 const provider = vi.hoisted(() => {
   const intents = new Map<string, { amount: number; paid: boolean; refunded: boolean; cancelled: boolean }>();
-  const state = { installed: true, failCreate: false, failRefund: false, intents };
+  const state = { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, intents };
   const adapter = {
     currency: "usd",
     async create({ reservationId, amount }: { reservationId: string; amount: number }) {
@@ -30,13 +30,23 @@ const provider = vi.hoisted(() => {
     async cancel(id: string) {
       intents.get(id)!.cancelled = true;
     },
+    // Optional in the contract: a provider without it cannot hand an unfinished payment back.
+    get resume() {
+      return state.resumable
+        ? async (id: string) => {
+            if (state.failResume) throw new Error("provider down");
+            if (!intents.has(id) || intents.get(id)!.cancelled) throw new Error("no such payment");
+            return { clientSecret: `${id}_secret` };
+          }
+        : undefined;
+    },
   };
   return { state, adapter };
 });
 vi.mock("@/config/payments", () => ({ get paymentAdapter() { return provider.state.installed ? provider.adapter : null; } }));
 
 import { depositDue, DEFAULT_SETTINGS, guestReservation, NO_DEPOSIT, TABLES, type Settings } from "./model";
-import { confirmPayment, createReservation, refundDepositNow, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
+import { confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
 import { readReservation, readSettings } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "openres-deposits-test-"));
@@ -81,7 +91,7 @@ beforeAll(async () => {
 beforeEach(() => {
   db.exec("DELETE FROM openres_reservations; DELETE FROM openres_limits;");
   provider.state.intents.clear();
-  Object.assign(provider.state, { installed: true, failCreate: false, failRefund: false });
+  Object.assign(provider.state, { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false });
   settings();
 });
 afterAll(() => {
@@ -196,6 +206,67 @@ describe("running out of time to pay", () => {
     await expect(confirmPayment(reservation.id, later(12))).rejects.toMatchObject({ status: 409, message: expect.stringContaining("refunded in full") });
     expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "refunded" } });
     expect(provider.state.intents.get(`pi_${reservation.id}`)?.refunded).toBe(true);
+  });
+});
+
+describe("paying later from the private link", () => {
+  it("tells the browser whether the guest can leave the card form and come back", async () => {
+    expect(await book()).toMatchObject({ payment: { resumable: true } });
+    provider.state.resumable = false;
+    expect(await book({ time: "19:45" })).toMatchObject({ payment: { resumable: false } });
+  });
+
+  it("hands back the same payment while the table is held, without extending the hold", async () => {
+    const { reservation } = await book();
+    expect(depositPayable(reservation, later(5))).toBe(true);
+    const resumed = await resumePayment(reservation.id, later(5));
+    expect(resumed.payment).toEqual({ clientSecret: `pi_${reservation.id}_secret`, amount: 4000, currency: "usd", expiresAt: later(10).toISOString() });
+    expect(provider.state.intents.size).toBe(1);
+    expect((await readReservation(reservation.id))?.payment).toMatchObject({ status: "pending", expiresAt: later(10).toISOString() });
+    // The table stays taken for other guests until the original deadline, and no longer.
+    await expect(book({}, undefined, later(9))).rejects.toMatchObject({ status: 409 });
+    pay(reservation.id);
+    expect(await confirmPayment(reservation.id, later(6))).toMatchObject({ status: "confirmed", payment: { status: "paid" } });
+  });
+
+  it("records a payment that went through meanwhile instead of opening the form again", async () => {
+    const { reservation } = await book();
+    pay(reservation.id);
+    const resumed = await resumePayment(reservation.id, later(3));
+    expect(resumed.payment).toBeUndefined();
+    expect(resumed.reservation).toMatchObject({ status: "confirmed", payment: { status: "paid" } });
+    expect(depositPayable(resumed.reservation, later(3))).toBe(false);
+  });
+
+  it("releases the booking at once when the time to pay has run out, so a stale form cannot be paid", async () => {
+    const { reservation } = await book();
+    expect(depositPayable(reservation, later(10))).toBe(false);
+    await expect(resumePayment(reservation.id, later(11))).rejects.toMatchObject({ status: 409, message: expect.stringContaining("ran out") });
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+    expect(provider.state.intents.get(`pi_${reservation.id}`)?.cancelled).toBe(true);
+  });
+
+  it("is not offered when the provider cannot hand a payment back, and leaves the hold alone", async () => {
+    provider.state.resumable = false;
+    const { reservation } = await book();
+    expect(depositPayable(reservation, later(1))).toBe(false);
+    await expect(resumePayment(reservation.id, later(1))).rejects.toMatchObject({ status: 409 });
+    expect((await readReservation(reservation.id))?.payment?.status).toBe("pending");
+  });
+
+  it("keeps the booking held when the provider is briefly unreachable", async () => {
+    const { reservation } = await book();
+    provider.state.failResume = true;
+    await expect(resumePayment(reservation.id, later(2))).rejects.toMatchObject({ status: 503 });
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "confirmed", payment: { status: "pending" } });
+  });
+
+  it("has nothing to resume for a deposit that is settled or a booking without one", async () => {
+    const paid = await paidBooking();
+    expect((await resumePayment(paid.id, later(2))).payment).toBeUndefined();
+    const free = await book({ source: "phone", time: "20:00" }, "host");
+    expect(depositPayable(free.reservation, later(1))).toBe(false);
+    expect((await resumePayment(free.reservation.id, later(1))).payment).toBeUndefined();
   });
 });
 
