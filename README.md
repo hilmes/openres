@@ -28,7 +28,14 @@ The demo listens on loopback and grants local manager access. The first start se
 npm run demo:check
 ```
 
-This starts a separate seeded SQLite demo on a temporary loopback port. Two different guests request the only combination that seats 12 at 18:00. The check requires one HTTP 201 and one HTTP 409, verifies the winner on the desk and private link, and starts a new server on the same file. It then checks the winner, table assignment and original six seed records again. It removes its temporary files when finished. You can run it while the interactive demo is open.
+You can run this check while the interactive demo is open. It starts a separate seeded SQLite demo on a temporary loopback port and checks four outcomes.
+
+1. Two guests request the only combination that seats 12 at 18:00. One receives HTTP 201 and the other receives HTTP 409. The staff desk and the private link show the winning booking.
+2. A new server opens the same file. The booking, table assignment, private link and six seed records survive the restart.
+3. The guest cancels through the private link. The slot reappears, and the other guest books both tables.
+4. Staff finish a seated party's visit. The manager guest book shows that visit as completed.
+
+Each successful step prints `PASS`. A failed check prints `FAIL` and exits with a nonzero status. The command removes its temporary files when finished.
 
 For the deposit workflow, run the bundled fake provider and guest-form tests. They cover reopening an unpaid hold from its private link, confirmation, expiry and refunds with synthetic payments.
 

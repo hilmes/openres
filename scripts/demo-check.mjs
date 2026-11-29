@@ -109,8 +109,8 @@ async function desk(request, date) {
 
 async function verifyBooking(request, winner, token) {
   const records = await desk(request, winner.date);
-  const bookings = records.filter(record => record.time === time && record.partySize === partySize);
-  assert.equal(bookings.length, 1, 'The staff desk must show one booking for the contested slot');
+  const bookings = records.filter(record => record.time === time && record.partySize === partySize && record.status !== 'cancelled');
+  assert.equal(bookings.length, 1, 'The staff desk must show one current booking for the contested slot');
   const [staff] = bookings;
   assert(staff.id === winner.id && staff.name === winner.name && staff.email === winner.email,
     'The staff desk must show the winning guest and booking ID');
@@ -129,6 +129,7 @@ async function verifyBooking(request, winner, token) {
 
   const { slots } = await availability(request, winner.date);
   assert(!slots.some(slot => slot.time === time), 'The confirmed booking must remove the slot from availability');
+  return guest;
 }
 
 let dir;
@@ -142,6 +143,7 @@ try {
   let seedDate;
   let seedIds;
   let winner;
+  let otherGuest;
   let token;
   await useDemo(dir, async request => {
     ({ date: seedDate } = await availability(request));
@@ -166,6 +168,7 @@ try {
     const winnerIndex = results.findIndex(result => result.status === 201);
     const receipt = results[winnerIndex].data;
     winner = guests[winnerIndex];
+    otherGuest = guests.find(guest => guest.id !== winner.id);
     assert(receipt.reservation.id === winner.id, 'The creation receipt must match the winning request');
     assert(receipt.emailed === false, 'Demo reservations must not send email');
     assert(typeof receipt.token === 'string' && receipt.token.length > 0, 'The confirmation must include a private link token');
@@ -175,10 +178,35 @@ try {
   });
 
   await useDemo(dir, async request => {
-    await verifyBooking(request, winner, token);
-    const seeds = (await desk(request, seedDate)).map(record => record.id).sort();
-    assert(JSON.stringify(seeds) === JSON.stringify(seedIds), 'The same sample bookings must survive a full restart');
+    const guest = await verifyBooking(request, winner, token);
+    const seeds = await desk(request, seedDate);
+    assert.deepEqual(seeds.map(record => record.id).sort(), seedIds, 'The same sample bookings must survive a full restart');
     console.log('PASS winning booking, table combination, private link and seeded bookings survived restart');
+
+    const cancellation = await request(`reservations/${winner.id}`, {
+      method: 'PATCH', token, body: { version: guest.version, status: 'cancelled' },
+    });
+    assert.equal(cancellation.status, 200, 'Guest cancellation HTTP status');
+    assert.equal(cancellation.data.reservation.status, 'cancelled', 'Guest cancellation status');
+    const { slots } = await availability(request, winner.date);
+    assert(slots.some(slot => slot.time === time), 'Cancelling must reopen the original 12-person slot');
+    const replacement = await request('reservations', { method: 'POST', body: otherGuest });
+    assert.equal(replacement.status, 201, 'The previously rejected guest can book the released tables');
+    await verifyBooking(request, otherGuest, replacement.data.token);
+    console.log('PASS guest cancellation released both tables and the other party booked the same slot');
+
+    const seated = seeds.find(record => record.status === 'seated');
+    assert(seated, 'The seeded service must have a seated party to finish');
+    const completed = await request('desk', {
+      method: 'PATCH', body: { id: seated.id, version: seated.version, status: 'completed' },
+    });
+    assert.equal(completed.status, 200, 'Finish visit HTTP status');
+    assert.equal(completed.data.reservation.status, 'completed', 'Finished service status');
+    const history = await request('desk?view=guests');
+    assert.equal(history.status, 200, 'Manager guest history HTTP status');
+    const visit = history.data.visits.find(row => row.id === seated.id);
+    assert(visit?.status === 'completed' && visit.name === seated.name, 'Manager history must show the completed visit');
+    console.log('PASS staff finished a seated visit and the manager guest book recorded it');
   });
 } catch (error) {
   console.error(`FAIL demo check: ${error.message}`);
