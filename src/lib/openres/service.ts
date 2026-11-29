@@ -3,7 +3,6 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { venue } from '@/config/venue';
 import { paymentAdapter } from '@/config/payments';
-const floorPlanRevision = createHash('sha256').update(JSON.stringify(venue.floor) + JSON.stringify(venue.tables)).digest('hex');
 import {
   addDays,
   availableTables,
@@ -32,6 +31,13 @@ import {
 import { wallTimeToISO } from "./time";
 import { claimOnce, consumeAuthLimit, localMode, readReservation, readReservations, readSettings, withGuestRecords, withInventory } from "./store";
 import { visitorContact } from "./visitors";
+
+// Keep the existing revision for single-table floors. Joined seats also affect allocation.
+const floorPlanRevision = createHash('sha256')
+  .update(JSON.stringify(venue.floor))
+  .update(JSON.stringify(venue.tables))
+  .update(venue.combinations.length ? JSON.stringify(venue.combinations) : '')
+  .digest('hex');
 
 function largePartyMessage() {
   return `For a party of more than ${ONLINE_PARTY_LIMIT}, please contact the venue.`;
@@ -755,7 +761,7 @@ async function releaseUnpaid(date: string, id: string, action: string, now = new
  * and success are read from it, never from the browser. If the booking lapsed and its table has
  * since gone to someone else, the guest is refunded in full instead.
  */
-export async function confirmPayment(id: string, now = new Date()): Promise<Reservation> {
+export async function confirmPayment(id: string, now?: Date): Promise<Reservation> {
   const record = await readReservation(id);
   if (!record) throw new BookingError("Reservation not found.", 404);
   if (record.payment?.status !== "pending") return record;
@@ -766,10 +772,11 @@ export async function confirmPayment(id: string, now = new Date()): Promise<Rese
   const next = await withInventory(record.date, id, (inventory) => {
     const current = inventory.reservations.find((r) => r.id === id);
     if (!current?.payment || current.payment.status !== "pending") return current;
-    const stillHeld = current.status === "confirmed" && (!depositLapsed(current, now) ||
-      availableTables(current, inventory.reservations, inventory.settings, id, now, current.duration, false).some((t) => t.id === current.tableId));
+    const checkedAt = now ?? new Date();
+    const stillHeld = current.status === "confirmed" && (!depositLapsed(current, checkedAt) ||
+      availableTables(current, inventory.reservations, inventory.settings, id, checkedAt, current.duration, false).some((t) => t.id === current.tableId));
     current.version += 1;
-    current.updatedAt = now.toISOString();
+    current.updatedAt = checkedAt.toISOString();
     if (stillHeld) {
       current.payment = { ...current.payment, status: "paid", paidAt: current.updatedAt };
       delete current.payment.expiresAt;
@@ -796,32 +803,42 @@ export function depositPayable(r: Reservation, now = new Date()) {
  * is recorded instead, and one whose time ran out is released on the spot, so a stale card form
  * cannot take money for a table that has gone.
  */
-export async function resumePayment(id: string, now = new Date()): Promise<{
+export async function resumePayment(id: string, now?: Date): Promise<{
   reservation: Reservation;
   payment?: { clientSecret: string; amount: number; currency: string; expiresAt?: string };
 }> {
-  let record: Reservation | null;
-  try {
-    record = await confirmPayment(id, now);
-  } catch (error) {
-    // 402: the provider has not been paid, which is the case to resume. Anything else stands.
-    if (!(error instanceof BookingError && error.status === 402)) throw error;
-    record = await readReservation(id);
+  async function checkPayment() {
+    try {
+      return await confirmPayment(id, now);
+    } catch (error) {
+      if (!(error instanceof BookingError && error.status === 402)) throw error;
+      const record = await readReservation(id);
+      if (!record) throw new BookingError("Reservation not found.", 404);
+      return record;
+    }
   }
-  if (!record) throw new BookingError("Reservation not found.", 404);
+  async function checkHold(record: Reservation, checkedAt: Date) {
+    if (record.status === "confirmed" && depositLapsed(record, checkedAt)) {
+      await releaseUnpaid(record.date, id, "Deposit not completed in time", checkedAt);
+      throw new BookingError("The time to pay the deposit ran out, so the table was released. Please book again.", 409);
+    }
+    if (!depositPayable(record, checkedAt)) throw new BookingError("This deposit cannot be paid from here. Please book again or contact the venue.", 409);
+  }
+
+  const record = await checkPayment();
   if (record.payment?.status !== "pending") return { reservation: record };
-  if (record.status === "confirmed" && depositLapsed(record, now)) {
-    await releaseUnpaid(record.date, id, "Deposit not completed in time", now);
-    throw new BookingError("The time to pay the deposit ran out, so the table was released. You have not been charged. Please book again.", 409);
-  }
-  if (!depositPayable(record, now)) throw new BookingError("This deposit cannot be paid from here. Please book again or contact the venue.", 409);
-  const { payment } = record;
-  try {
-    const { clientSecret } = await paymentAdapter!.resume!(payment.intentId);
-    return { reservation: record, payment: { clientSecret, amount: payment.amount, currency: payment.currency, expiresAt: payment.expiresAt } };
-  } catch {
-    throw new BookingError("We could not reach the payment provider. You have not been charged. Please try again.", 503);
-  }
+  await checkHold(record, now ?? new Date());
+  const resumed = await paymentAdapter?.resume?.(record.payment.intentId).catch(() => null);
+  let current = await readReservation(id);
+  if (!current) throw new BookingError("Reservation not found.", 404);
+  if (depositLapsed(current, now ?? new Date())) current = await checkPayment();
+  if (current.payment?.status !== "pending") return { reservation: current };
+  await checkHold(current, now ?? new Date());
+  if (current.payment.intentId !== record.payment.intentId)
+    throw new BookingError("This deposit has changed. Please reopen the payment form.", 409);
+  if (!resumed) throw new BookingError("We could not reopen your payment. Please try again.", 503);
+  const { amount, currency, expiresAt } = current.payment;
+  return { reservation: current, payment: { clientSecret: resumed.clientSecret, amount, currency, expiresAt } };
 }
 /** Return a deposit through the provider. If the provider refuses, the record says so for staff to resolve. */
 async function refundDeposit(date: string, id: string, intentId: string, actor: string, now = new Date()) {

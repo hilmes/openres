@@ -13,10 +13,28 @@ npm ci
 npm run demo
 ```
 
-- Guest booking: http://127.0.0.1:4020/book
-- Staff desk: http://127.0.0.1:4020/staff
+The demo listens on loopback and grants local manager access. The first start seeds six synthetic reservations for the current venue date in `.openres/preview.sqlite`. Later starts reuse that file. Use synthetic names and addresses. Email delivery is disabled in the demo, and the bundled installation has deposits switched off.
 
-Demo mode uses synthetic reservations in an ignored SQLite file, binds to loopback, grants demo manager access and sends no email. It is disabled in production builds and on Vercel. Use a date with available service hours. After booking, save the private management link; it is the way to test editing/cancellation without email. Select the booking's date in the staff desk.
+### Walk a booking from guest to staff
+
+1. Open [guest booking](http://127.0.0.1:4020/book?partySize=12&time=18%3A00). With the example floor, choose tomorrow in the venue's New York time zone, **12 guests**, **Anywhere**, and **6:00 PM**. If you already booked that slot on a previous run, choose another open service date.
+2. Enter **Demo Guest** and **demo-guest@example.com**, then select **Confirm reservation**. Open **Manage your reservation** and save the private link for the restart.
+3. Open the [staff desk](http://127.0.0.1:4020/staff). Set **Service date** to the booking date and **Floor plan time** to **18:00**. Find **Demo Guest** in the service list. Tables **15** and **16** show the same party.
+4. Stop the server with Ctrl-C. Run `npm run demo` again from this worktree. Reload the private link and select the same date and time on the desk. The guest and the assigned tables persist.
+
+### Repeat the conflict and restart checks
+
+```sh
+npm run demo:check
+```
+
+This starts a separate seeded SQLite demo on a temporary loopback port. Two different guests request the only combination that seats 12 at 18:00. The check requires one HTTP 201 and one HTTP 409, verifies the winner on the desk and private link, and starts a new server on the same file. It then checks the winner, table assignment and original six seed records again. It removes its temporary files when finished. You can run it while the interactive demo is open.
+
+For the deposit workflow, run the bundled fake provider and guest-form tests. They cover reopening an unpaid hold from its private link, confirmation, expiry and refunds with synthetic payments.
+
+```sh
+npm test -- src/lib/openres/deposits.test.ts src/components/openres/BookingDeposit.test.tsx src/components/openres/ManagePage.test.tsx
+```
 
 ## Make it your venue
 

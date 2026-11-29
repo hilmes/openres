@@ -122,7 +122,7 @@ export function ManagePage() {
       if (data.payment) setPaying(data.payment);
       else {
         setPayable(false);
-        if (data.reservation.payment?.status === "paid") setNotice(paidNotice(data.emailed));
+        if (data.reservation.status === "confirmed" && data.reservation.payment?.status === "paid") setNotice(paidNotice(data.emailed));
       }
     } catch (e) {
       setError((e as Error).message);
@@ -175,7 +175,9 @@ export function ManagePage() {
     ? new Date(reservation.offer.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })
     : "";
   const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone }) : "");
-  const payUntil = payable ? clock(reservation?.payment?.expiresAt) : "";
+  const depositPending = reservation?.payment?.status === "pending";
+  const awaitingDeposit = reservation?.status === "confirmed" && depositPending;
+  const payUntil = payable && awaitingDeposit ? clock(reservation.payment?.expiresAt) : "";
   return (
     <div className={styles.guest} data-openres-private>
       <header className={styles.guestHeader}>
@@ -191,8 +193,8 @@ export function ManagePage() {
         {loading && <p>Finding your reservation…</p>}
         {reservation && (
           <div className={styles.manageCard}>
-            <span className={styles.status} data-status={reservation.status}>
-              {STATUS_LABEL[reservation.status]}
+            <span className={styles.status} data-status={awaitingDeposit ? undefined : reservation.status}>
+              {awaitingDeposit ? "Awaiting deposit" : STATUS_LABEL[reservation.status]}
             </span>
             <h2>{reservation.name}</h2>
             <p className={styles.manageDate}>
@@ -235,7 +237,7 @@ export function ManagePage() {
                 })[reservation.payment.status]}
               </p>
             )}
-            {payUntil && reservation.payment?.status === "pending" && (
+            {payUntil && (
               <div className={styles.success} role="status">
                 <span>
                   <strong>Finish paying to keep this table.</strong> You have not been charged.
@@ -274,7 +276,7 @@ export function ManagePage() {
                   </button>
                 </>
               )}
-              {["confirmed", "arrived"].includes(reservation.status) && (
+              {!depositPending && ["confirmed", "arrived"].includes(reservation.status) && (
                 <button
                   className={styles.textButton}
                   onClick={() => downloadCalendar(reservation)}

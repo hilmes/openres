@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1 -p 4020",
     "demo": "OPENRES_DEMO=1 next dev --hostname 127.0.0.1 -p 4020",
+    "demo:check": "node scripts/demo-check.mjs",
     "build": "NEXT_TELEMETRY_DISABLED=1 next build",
     "start": "next start -p 4020",
     "typecheck": "next typegen && tsc --noEmit",

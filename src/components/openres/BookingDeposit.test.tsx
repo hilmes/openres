@@ -8,9 +8,11 @@ const date = addDays(venueNow().date, 1);
 let calls: { url: string; method?: string; auth?: string | null }[];
 // Whether the installation's provider can hand an unfinished payment back later.
 let resumable: boolean;
+let paymentConflict: boolean;
 beforeEach(() => {
   calls = [];
   resumable = false;
+  paymentConflict = false;
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
@@ -20,6 +22,8 @@ beforeEach(() => {
       return { ok: true, json: async () => ({ slots: [{ time: "18:00", areas: ["tables"] }], enabled: true, advanceDays: 30, duration: 90, deposit: { enabled: true, perGuest: 2000, minParty: 1, fixturesOnly: false, refundHours: 24, payMinutes: 10, currency: "usd" } }) };
     if (url.endsWith("/reservations"))
       return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "pending" } }, token: "private-token", emailed: false, payment: { clientSecret: "pi_secret", amount: 4000, currency: "usd", expiresAt: new Date(Date.now() + 10 * 60000).toISOString(), resumable } }) };
+    if (paymentConflict)
+      return { ok: false, status: 409, json: async () => ({ error: "This reservation can no longer be confirmed by paying a deposit." }) };
     return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "paid" } }, emailed: true }) };
   }));
 });
@@ -55,6 +59,17 @@ it("says so plainly when no card form is installed, instead of confirming", asyn
   await fillAndSubmit();
   expect(await screen.findByRole("alert")).toHaveTextContent("Card payment is not set up here");
   expect(screen.queryByText("Your reservation is confirmed")).toBeNull();
+});
+
+it("replaces a stale payment form with the private reservation link", async () => {
+  paymentConflict = true;
+  render(<OpenResPaymentProvider form={CardForm}><BookingWidget initialDate={date} initialMatch={{ kind: "none" }} /></OpenResPaymentProvider>);
+  await fillAndSubmit();
+  fireEvent.click(await screen.findByRole("button", { name: "Pay 4000 with pi_secret" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("can no longer be confirmed");
+  expect(screen.queryByRole("button", { name: "Pay 4000 with pi_secret" })).toBeNull();
+  expect(screen.queryByText("Your reservation is confirmed")).toBeNull();
+  expect(screen.getByRole("link", { name: /Open your reservation/ })).toHaveAttribute("href", expect.stringContaining(".private-token"));
 });
 
 it("keeps the table and hands over the private link when the guest closes the card form", async () => {

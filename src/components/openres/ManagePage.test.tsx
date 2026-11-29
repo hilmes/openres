@@ -81,6 +81,9 @@ it("lets a guest finish paying a deposit they left, while the table is still hel
   }));
   render(<OpenResPaymentProvider form={CardForm}><ManagePage /></OpenResPaymentProvider>);
   expect(await screen.findByText(/not paid yet\. Your table is held until/)).toBeVisible();
+  expect(screen.getByText("Awaiting deposit")).toBeVisible();
+  expect(screen.queryByText("Confirmed")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Add to calendar" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Pay the deposit" }));
   const payButton = await screen.findByRole("button", { name: "Pay 4000 with pi_secret" });
   expect(sent.at(-1)).toMatchObject({ url: `/api/openres/reservations/${id}`, method: "POST", body: { resume: true } });
@@ -90,6 +93,7 @@ it("lets a guest finish paying a deposit they left, while the table is still hel
   expect(await screen.findByText(/Deposit paid\. Your reservation is confirmed and we/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Pay the deposit" })).toBeNull();
   expect(screen.getByText(/deposit: paid/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Add to calendar" })).toBeVisible();
 });
 
 it("tells the guest to book again when the deposit can no longer be paid here", async () => {

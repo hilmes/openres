@@ -10,7 +10,7 @@ vi.mock("server-only", () => ({}));
 /** A stand-in provider: payments live in memory and "the guest pays" by flipping a flag. */
 const provider = vi.hoisted(() => {
   const intents = new Map<string, { amount: number; paid: boolean; refunded: boolean; cancelled: boolean }>();
-  const state = { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, intents };
+  const state = { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, beforeResumeReturns: undefined as (() => void | Promise<void>) | undefined, intents };
   const adapter = {
     currency: "usd",
     async create({ reservationId, amount }: { reservationId: string; amount: number }) {
@@ -36,6 +36,7 @@ const provider = vi.hoisted(() => {
         ? async (id: string) => {
             if (state.failResume) throw new Error("provider down");
             if (!intents.has(id) || intents.get(id)!.cancelled) throw new Error("no such payment");
+            await state.beforeResumeReturns?.();
             return { clientSecret: `${id}_secret` };
           }
         : undefined;
@@ -48,6 +49,7 @@ vi.mock("@/config/payments", () => ({ get paymentAdapter() { return provider.sta
 import { depositDue, DEFAULT_SETTINGS, guestReservation, NO_DEPOSIT, TABLES, type Settings } from "./model";
 import { confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
 import { readReservation, readSettings } from "./store";
+import { POST as guestPayment } from "@/app/api/openres/reservations/[id]/route";
 
 const folder = mkdtempSync(join(tmpdir(), "openres-deposits-test-"));
 const file = join(folder, "reservations.sqlite");
@@ -91,7 +93,7 @@ beforeAll(async () => {
 beforeEach(() => {
   db.exec("DELETE FROM openres_reservations; DELETE FROM openres_limits;");
   provider.state.intents.clear();
-  Object.assign(provider.state, { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false });
+  Object.assign(provider.state, { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, beforeResumeReturns: undefined });
   settings();
 });
 afterAll(() => {
@@ -259,6 +261,39 @@ describe("paying later from the private link", () => {
     provider.state.failResume = true;
     await expect(resumePayment(reservation.id, later(2))).rejects.toMatchObject({ status: 503 });
     expect(await readReservation(reservation.id)).toMatchObject({ status: "confirmed", payment: { status: "pending" } });
+  });
+
+  it("releases the hold if the time to pay runs out while the provider is reopening the form", async () => {
+    const { reservation } = await book();
+    vi.setSystemTime(later(9));
+    try {
+      provider.state.beforeResumeReturns = () => { vi.setSystemTime(later(11)); };
+      await expect(resumePayment(reservation.id)).rejects.toMatchObject({ status: 409 });
+      expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+      expect(provider.state.intents.get(`pi_${reservation.id}`)?.cancelled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns the latest state if the guest cancels while the provider is reopening the form", async () => {
+    const { reservation } = await book();
+    provider.state.beforeResumeReturns = async () => { await guestCancel(reservation.id, later(3)); };
+    const resumed = await resumePayment(reservation.id, later(3));
+    expect(resumed.payment).toBeUndefined();
+    expect(resumed.reservation).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+  });
+
+  it("rejects a stale confirmation callback after the guest cancelled the hold", async () => {
+    const { reservation, token } = await book();
+    await guestCancel(reservation.id, later(3));
+    const response = await guestPayment(new Request(`http://127.0.0.1/api/openres/reservations/${reservation.id}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: "{}",
+    }), { params: Promise.resolve({ id: reservation.id }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("can no longer be confirmed") });
   });
 
   it("has nothing to resume for a deposit that is settled or a booking without one", async () => {

@@ -33,6 +33,8 @@ export async function POST(request: Request, context: Context) {
     const before = await readReservation(id);
     const result = resume ? await resumePayment(id) : { reservation: await confirmPayment(id) };
     const { reservation } = result;
+    if (!resume && (reservation.status !== "confirmed" || reservation.payment?.status !== "paid"))
+      throw new BookingError("This reservation can no longer be confirmed by paying a deposit. Open your reservation for its current status.", 409);
     const emailed = before?.payment?.status === "pending" && reservation.payment?.status === "paid" ? await sendReservationEmail(reservation) : false;
     return json({ reservation: guestReservation(reservation), emailed, ...(result.payment ? { payment: result.payment } : {}) });
   });

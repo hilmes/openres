@@ -96,6 +96,7 @@ export function BookingWidget({
   } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [paying, setPaying] = useState<PaymentStep | null>(null);
+  const [paymentClosed, setPaymentClosed] = useState(false);
   // A guest who closed the card form while the provider can resume it: their table is still held.
   const [held, setHeld] = useState<PaymentStep | null>(null);
   const [busy, setBusy] = useState(false);
@@ -169,6 +170,7 @@ export function BookingWidget({
       setRefresh((v) => v + 1);
       // With a deposit due, the booking is only held until the card form completes.
       if (result.payment) {
+        setPaymentClosed(false);
         setPaying(result as PaymentStep);
         return;
       }
@@ -195,6 +197,10 @@ export function BookingWidget({
       onBooked?.(result.reservation);
     } catch (e) {
       setBookingError((e as Error).message);
+      if ((e as { status?: number }).status === 409) {
+        setPaymentClosed(true);
+        setRefresh((v) => v + 1);
+      }
     } finally {
       setBusy(false);
     }
@@ -546,21 +552,32 @@ export function BookingWidget({
         </Modal>
       )}
       {paying && (
-        <Modal busy={busy} title="Pay your deposit" onClose={() => {
+        <Modal busy={busy} title={paymentClosed ? "Check your reservation" : "Pay your deposit"} onClose={() => {
           if (busy) return;
-          if (paying.payment.resumable) setHeld(paying);
-          else setNotice("Your table is held for a few minutes. Book again to pay the deposit.");
+          if (!paymentClosed) {
+            if (paying.payment.resumable) setHeld(paying);
+            else setNotice("Your table is held for a few minutes. Book again to pay the deposit.");
+          }
           setPaying(null);
         }}>
           <div className={styles.bookingForm}>
-            <div className={styles.bookingSummary}>
-              <strong>{moneyLabel(paying.payment.amount, paying.payment.currency)} deposit</strong>
-              <span>{dateLabel(paying.reservation.date)} · {timeLabel(paying.reservation.time)} · {paying.reservation.partySize} guests</span>
-              <small>Your table is held while you pay. The deposit comes off your bill.</small>
-            </div>
-            <ErrorMessage error={bookingError} />
-            <PaymentSlot clientSecret={paying.payment.clientSecret} amount={paying.payment.amount} currency={paying.payment.currency} onPaid={paid} onError={setBookingError}
-              fallback={<p role="alert" className={styles.error}>Card payment is not set up here. Please contact the venue.</p>} />
+            {paymentClosed ? (
+              <>
+                <ErrorMessage error={bookingError} />
+                <a href={linkTo(paying)} className={styles.textButton}>Open your reservation <ArrowUpRight size={16} /></a>
+              </>
+            ) : (
+              <>
+                <div className={styles.bookingSummary}>
+                  <strong>{moneyLabel(paying.payment.amount, paying.payment.currency)} deposit</strong>
+                  <span>{dateLabel(paying.reservation.date)} · {timeLabel(paying.reservation.time)} · {paying.reservation.partySize} guests</span>
+                  <small>Your table is held while you pay. The deposit comes off your bill.</small>
+                </div>
+                <ErrorMessage error={bookingError} />
+                <PaymentSlot clientSecret={paying.payment.clientSecret} amount={paying.payment.amount} currency={paying.payment.currency} onPaid={paid} onError={setBookingError}
+                  fallback={<p role="alert" className={styles.error}>Card payment is not set up here. Please contact the venue.</p>} />
+              </>
+            )}
           </div>
         </Modal>
       )}
