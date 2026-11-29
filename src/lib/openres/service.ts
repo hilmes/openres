@@ -759,7 +759,7 @@ async function releaseUnpaid(date: string, id: string, action: string, now = new
 /**
  * Record a deposit the provider says was paid. The provider is the source of truth: the amount
  * and success are read from it, never from the browser. If the booking lapsed and its table has
- * since gone to someone else, the guest is refunded in full instead.
+ * since gone to someone else, record the payment and attempt a full refund.
  */
 export async function confirmPayment(id: string, now?: Date): Promise<Reservation> {
   const record = await readReservation(id);
@@ -775,21 +775,22 @@ export async function confirmPayment(id: string, now?: Date): Promise<Reservatio
     const checkedAt = now ?? new Date();
     const stillHeld = current.status === "confirmed" && (!depositLapsed(current, checkedAt) ||
       availableTables(current, inventory.reservations, inventory.settings, id, checkedAt, current.duration, false).some((t) => t.id === current.tableId));
+    const cancelled = !stillHeld && current.status === "confirmed";
     current.version += 1;
     current.updatedAt = checkedAt.toISOString();
-    if (stillHeld) {
-      current.payment = { ...current.payment, status: "paid", paidAt: current.updatedAt };
-      delete current.payment.expiresAt;
-    } else {
-      tableGone = true;
-      if (current.status === "confirmed") current.status = "cancelled";
-    }
-    current.history = [...current.history, { at: current.updatedAt, actor: "Guest", action: stillHeld ? "Deposit paid" : "Deposit arrived after the table was released", version: current.version, fields: stillHeld ? ["payment"] : ["status", "payment"], state: auditState(current) }];
+    current.payment = { ...current.payment, status: "paid", paidAt: current.updatedAt };
+    delete current.payment.expiresAt;
+    if (cancelled) current.status = "cancelled";
+    tableGone = !stillHeld;
+    current.history = [...current.history, { at: current.updatedAt, actor: "Guest", action: stillHeld ? "Deposit paid" : "Deposit arrived after the table was released", version: current.version, fields: cancelled ? ["status", "payment"] : ["payment"], state: auditState(current) }];
     return current;
   });
   if (tableGone) {
-    await refundDeposit(record.date, id, record.payment.intentId, "System", now);
-    throw new BookingError("Your table was released before the deposit arrived. You have been refunded in full. Please book again.", 409);
+    const refunded = await refundDeposit(record.date, id, record.payment.intentId, "System", now);
+    const refundMessage = refunded?.payment?.status === "refunded"
+      ? "You have been refunded in full. Please book again."
+      : "We received your deposit, but the refund could not be completed. Please contact the venue.";
+    throw new BookingError(`Your table was released before the deposit arrived. ${refundMessage}`, 409);
   }
   return next || record;
 }
@@ -845,11 +846,11 @@ async function refundDeposit(date: string, id: string, intentId: string, actor: 
   try {
     if (!paymentAdapter) throw new Error("No payment adapter");
     await paymentAdapter.refund(intentId);
-    return await setPayment(date, id, { status: "refunded", settledAt: now.toISOString(), refundFailed: false }, "Deposit refunded", actor, now);
   } catch {
     console.error("[openres] deposit refund failed");
     return await setPayment(date, id, { refundFailed: true }, "Deposit refund failed", actor, now);
   }
+  return await setPayment(date, id, { status: "refunded", settledAt: now.toISOString(), refundFailed: false }, "Deposit refunded", actor, now);
 }
 /**
  * Settle the deposit after a booking ends. A completed visit applies it to the bill; a no-show
@@ -898,7 +899,6 @@ export async function settleLapsedDeposits(date: string, now = new Date(), force
       try {
         await confirmPayment(record.id, now);
       } catch (error) {
-        // 402: not paid. 409: paid too late and refunded. Anything else: leave it for the next pass.
         if (error instanceof BookingError && error.status === 402) await releaseUnpaid(date, record.id, "Deposit not completed in time", now);
       }
     }

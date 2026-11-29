@@ -146,3 +146,12 @@ it("closes the card form and shows the refund when the money arrived after the t
   await waitFor(() => expect(screen.queryByRole("button", { name: "Pay 4000 with pi_secret" })).toBeNull());
   expect(await screen.findByText(/deposit: refunded/)).toBeVisible();
 });
+
+it("shows a paid deposit on a cancelled booking and directs the guest to the venue", async () => {
+  const pending = pendingDeposit(new Date(Date.now() - 60000).toISOString());
+  serve({ ...pending, status: "cancelled", payment: { ...pending.payment, status: "paid", expiresAt: undefined } });
+  render(<ManagePage />);
+  expect(await screen.findByText("Cancelled")).toBeVisible();
+  expect(screen.getByText(/deposit: paid\. Contact the venue about your refund\./)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Pay the deposit" })).toBeNull();
+});

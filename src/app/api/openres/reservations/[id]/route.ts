@@ -10,9 +10,13 @@ export async function GET(request: Request, context: Context) {
     const { id } = await context.params;
     guestAccess(request, id);
     let reservation = await readReservation(id);
-    if (!reservation) throw new BookingError("Reservation not found.", 404);
     // A guest who paid but never got back to the confirmation page is caught up here.
-    if (reservation.payment?.status === "pending") reservation = await confirmPayment(id).catch(() => reservation!);
+    if (reservation?.payment?.status === "pending") {
+      reservation = await confirmPayment(id).catch((error) =>
+        error instanceof BookingError && error.status === 409 ? readReservation(id) : reservation,
+      );
+    }
+    if (!reservation) throw new BookingError("Reservation not found.", 404);
     return json({ reservation: guestReservation(reservation), depositPayable: depositPayable(reservation) });
   });
 }
@@ -35,7 +39,9 @@ export async function POST(request: Request, context: Context) {
     const { reservation } = result;
     if (!resume && (reservation.status !== "confirmed" || reservation.payment?.status !== "paid"))
       throw new BookingError("This reservation can no longer be confirmed by paying a deposit. Open your reservation for its current status.", 409);
-    const emailed = before?.payment?.status === "pending" && reservation.payment?.status === "paid" ? await sendReservationEmail(reservation) : false;
+    const emailed = before?.payment?.status === "pending" && reservation.status === "confirmed" && reservation.payment?.status === "paid"
+      ? await sendReservationEmail(reservation)
+      : false;
     return json({ reservation: guestReservation(reservation), emailed, ...(result.payment ? { payment: result.payment } : {}) });
   });
 }

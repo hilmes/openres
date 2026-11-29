@@ -1137,8 +1137,10 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                           <div className={styles.detailNote}>
                             <span>DEPOSIT</span>
                             <p>
-                              {moneyLabel(selected.payment.amount, selected.payment.currency)} {DEPOSIT_LABEL[selected.payment.status]}
-                              {selected.payment.refundFailed && " The provider refused a refund; resolve it there."}
+                              {moneyLabel(selected.payment.amount, selected.payment.currency)} {selected.status === "cancelled" && selected.payment.status === "paid"
+                                ? "paid. Refund outstanding."
+                                : DEPOSIT_LABEL[selected.payment.status]}
+                              {selected.payment.refundFailed && " The provider refused the refund."}
                             </p>
                             {data?.manager && ["paid", "forfeited"].includes(selected.payment.status) && (
                               <button className={styles.textButton} disabled={busy} onClick={() => update({ action: "refund_deposit" })}>

@@ -49,7 +49,8 @@ vi.mock("@/config/payments", () => ({ get paymentAdapter() { return provider.sta
 import { depositDue, DEFAULT_SETTINGS, guestReservation, NO_DEPOSIT, TABLES, type Settings } from "./model";
 import { confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
 import { readReservation, readSettings } from "./store";
-import { POST as guestPayment } from "@/app/api/openres/reservations/[id]/route";
+import { PATCH as deskUpdate } from "@/app/api/openres/desk/route";
+import { GET as guestRead, POST as guestPayment } from "@/app/api/openres/reservations/[id]/route";
 
 const folder = mkdtempSync(join(tmpdir(), "openres-deposits-test-"));
 const file = join(folder, "reservations.sqlite");
@@ -208,6 +209,66 @@ describe("running out of time to pay", () => {
     await expect(confirmPayment(reservation.id, later(12))).rejects.toMatchObject({ status: 409, message: expect.stringContaining("refunded in full") });
     expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "refunded" } });
     expect(provider.state.intents.get(`pi_${reservation.id}`)?.refunded).toBe(true);
+  });
+
+  it("reports a refused late refund and lets a manager retry it", async () => {
+    const { reservation, token } = await book();
+    const other = await book({}, undefined, later(11));
+    pay(reservation.id);
+    provider.state.failRefund = true;
+    vi.setSystemTime(later(12));
+    try {
+      const response = await guestPayment(new Request(`http://127.0.0.1/api/openres/reservations/${reservation.id}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: "{}",
+      }), { params: Promise.resolve({ id: reservation.id }) });
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: expect.stringContaining("contact the venue") });
+      const saved = await readReservation(reservation.id);
+      expect(saved).toMatchObject({ status: "cancelled", payment: { status: "paid", paidAt: later(12).toISOString(), refundFailed: true } });
+      expect(saved?.payment).not.toHaveProperty("expiresAt");
+      expect(saved?.history.at(-1)).toMatchObject({ action: "Deposit refund failed" });
+      expect(provider.state.intents.get(`pi_${reservation.id}`)?.refunded).toBe(false);
+      expect(await readReservation(other.reservation.id)).toMatchObject({ status: "confirmed", tableId: "11" });
+
+      provider.state.failRefund = false;
+      vi.setSystemTime(later(13));
+      const retry = await deskUpdate(new Request("http://127.0.0.1/api/openres/desk", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: reservation.id, action: "refund_deposit" }),
+      }));
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toMatchObject({ reservation: { status: "cancelled", payment: { status: "refunded", refundFailed: false } } });
+      expect((await readReservation(reservation.id))?.history.at(-1)).toMatchObject({ actor: "Local preview", action: "Deposit refunded" });
+      expect(provider.state.intents.get(`pi_${reservation.id}`)?.refunded).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { failRefund: false, status: "refunded" },
+    { failRefund: true, status: "paid" },
+  ])("returns a cancelled booking with a $status deposit on the first private read", async ({ failRefund, status }) => {
+    const { reservation, token } = await book();
+    await book({}, undefined, later(11));
+    pay(reservation.id);
+    provider.state.failRefund = failRefund;
+    vi.setSystemTime(later(12));
+    try {
+      const response = await guestRead(new Request(`http://127.0.0.1/api/openres/reservations/${reservation.id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }), { params: Promise.resolve({ id: reservation.id }) });
+      expect(response.status).toBe(200);
+      const data = await response.json();
+      expect(data).toMatchObject({ reservation: { status: "cancelled", payment: { status } }, depositPayable: false });
+      expect(data.reservation.payment).not.toHaveProperty("intentId");
+      expect(data.reservation.payment).not.toHaveProperty("refundFailed");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

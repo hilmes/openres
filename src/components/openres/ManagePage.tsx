@@ -96,7 +96,6 @@ export function ManagePage() {
       setBusy(false);
     }
   }
-  /** After a refusal that changed the booking (time ran out, money refunded): show it as it now stands. */
   async function refresh() {
     setPaying(null);
     setPayable(false);
@@ -148,7 +147,6 @@ export function ManagePage() {
       setNotice(paidNotice(data.emailed));
     } catch (e) {
       setError((e as Error).message);
-      // The money arrived after the table was released and has been refunded.
       if ((e as { status?: number }).status === 409) await refresh();
     } finally {
       setBusy(false);
@@ -229,7 +227,9 @@ export function ManagePage() {
                   pending: payUntil
                     ? `not paid yet. Your table is held until ${payUntil}; after that it is released.`
                     : "not completed. This booking is released if it is not paid. Book again to pay.",
-                  paid: `paid. It comes off your bill. Refunded if you cancel before ${new Date(reservation.payment.refundableUntil).toLocaleString(venue.locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })}.`,
+                  paid: reservation.status === "cancelled"
+                    ? "paid. Contact the venue about your refund."
+                    : `paid. It comes off your bill. Refunded if you cancel before ${new Date(reservation.payment.refundableUntil).toLocaleString(venue.locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })}.`,
                   applied: "applied to your bill.",
                   refunded: "refunded.",
                   forfeited: "kept under the cancellation policy.",
