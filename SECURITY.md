@@ -26,7 +26,7 @@ The supporter list is the one place a guest's email leaves the reservation it wa
 
 ## Deposits
 
-No card data reaches OpenRes: the provider's form collects it in the browser. OpenRes never trusts the browser's report of a payment; it asks the provider and checks the amount. The provider's payment ID is staff-only and is not included in guest responses. Refunds outside the stored policy require a manager. Provider keys belong in the environment, and webhook endpoints an installation adds must verify the provider's signature.
+No card data reaches OpenRes: the provider's form collects it in the browser. OpenRes never trusts the browser's report of a payment; it asks the provider and checks the amount. The provider's payment ID is staff-only and is not included in guest responses. A private link can reopen its own unfinished payment only while the table is still held, and receives the same client secret the booking response gave; the time to pay is never extended. Refunds outside the stored policy require a manager. Provider keys belong in the environment, and webhook endpoints an installation adds must verify the provider's signature.
 
 ## Data handling
 

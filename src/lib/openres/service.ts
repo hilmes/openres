@@ -339,7 +339,8 @@ export async function createReservation(
     return {
       ...result, token,
       reservation: { ...result.reservation, payment: { ...pending, intentId: intent.id } },
-      payment: { clientSecret: intent.clientSecret, amount: pending.amount, currency: pending.currency, expiresAt: pending.expiresAt },
+      // resumable: the guest can leave the card form and finish from their private link while the table is held.
+      payment: { clientSecret: intent.clientSecret, amount: pending.amount, currency: pending.currency, expiresAt: pending.expiresAt, resumable: !!paymentAdapter.resume },
     };
   } catch {
     await releaseUnpaid(input.date, input.id, "Deposit could not be started", now).catch(() => {});
@@ -774,6 +775,43 @@ export async function confirmPayment(id: string, now = new Date()): Promise<Rese
     throw new BookingError("Your table was released before the deposit arrived. You have been refunded in full. Please book again.", 409);
   }
   return next || record;
+}
+/** Whether the guest can still pay this booking's deposit from their private link: its table is still held and the provider can hand the payment back. */
+export function depositPayable(r: Reservation, now = new Date()) {
+  return !!paymentAdapter?.resume && r.status === "confirmed" && r.payment?.status === "pending" && !!r.payment.intentId && !depositLapsed(r, now);
+}
+/**
+ * Hand a guest back the payment they left unfinished, while its table is still held. The hold
+ * is not extended: the time to pay runs from the booking. A payment that went through meanwhile
+ * is recorded instead, and one whose time ran out is released on the spot, so a stale card form
+ * cannot take money for a table that has gone.
+ */
+export async function resumePayment(id: string, now = new Date()): Promise<{
+  reservation: Reservation;
+  payment?: { clientSecret: string; amount: number; currency: string; expiresAt?: string };
+}> {
+  let record: Reservation | null;
+  try {
+    record = await confirmPayment(id, now);
+  } catch (error) {
+    // 402: the provider has not been paid, which is the case to resume. Anything else stands.
+    if (!(error instanceof BookingError && error.status === 402)) throw error;
+    record = await readReservation(id);
+  }
+  if (!record) throw new BookingError("Reservation not found.", 404);
+  if (record.payment?.status !== "pending") return { reservation: record };
+  if (record.status === "confirmed" && depositLapsed(record, now)) {
+    await releaseUnpaid(record.date, id, "Deposit not completed in time", now);
+    throw new BookingError("The time to pay the deposit ran out, so the table was released. You have not been charged. Please book again.", 409);
+  }
+  if (!depositPayable(record, now)) throw new BookingError("This deposit cannot be paid from here. Please book again or contact the venue.", 409);
+  const { payment } = record;
+  try {
+    const { clientSecret } = await paymentAdapter!.resume!(payment.intentId);
+    return { reservation: record, payment: { clientSecret, amount: payment.amount, currency: payment.currency, expiresAt: payment.expiresAt } };
+  } catch {
+    throw new BookingError("We could not reach the payment provider. You have not been charged. Please try again.", 503);
+  }
 }
 /** Return a deposit through the provider. If the provider refuses, the record says so for staff to resolve. */
 async function refundDeposit(date: string, id: string, intentId: string, actor: string, now = new Date()) {
