@@ -70,6 +70,7 @@ export type Reservation = {
    * and it is the only basis on which their address appears in the manager's supporter list.
    */
   teamUpdates?: { team: string; at: string };
+  smsConsent?: { at: string; confirmation?: string; reminder?: string };
   /** Set when retention or a manager removed this guest's details. The visit itself stays for reporting. */
   anonymizedAt?: string;
   date: string;
@@ -106,7 +107,7 @@ export type Reservation = {
   }[];
   provenance?: {
     system: "OpenRes";
-    environment: "local_preview" | "live";
+    environment: "local_preview" | "public_demo" | "live";
     createdBy: "guest" | "staff";
     actor: string;
     recordedAt: string;
@@ -139,14 +140,18 @@ export type Payment = {
   status: "pending" | "paid" | "applied" | "refunded" | "forfeited" | "void";
   /** The provider's payment ID. Staff-only; never sent to the guest. */
   intentId: string;
+  /** Reuse the original provider parameters if the create response is lost. */
+  intentDescription?: string;
   /** While pending: when the unpaid booking stops holding its table. */
   expiresAt?: string;
   /** The guest gets the deposit back if they cancel before this moment (the policy when they booked). */
   refundableUntil: string;
   paidAt?: string;
   settledAt?: string;
-  /** A refund the provider refused; staff must resolve it with the provider. */
+  reconciliation?: "cancel" | "refund";
   refundFailed?: boolean;
+  /** Staff-only check reference and the last verified result from the point of sale. */
+  checkDeposit?: { checkId: string; status: "pending" | "recorded"; idempotencyKey?: string };
 };
 export type VisitSummary = {
   completedVisits: number;
@@ -266,6 +271,7 @@ export const bookingSchema = z.object({
   match: matchPreferenceSchema.default({ kind: "none" }),
   /** The guest ticked "email me when my team is showing again". Counts only with a side chosen. */
   teamUpdates: z.boolean().default(false),
+  smsConsent: z.boolean().default(false),
 });
 export type BookingInput = z.infer<typeof bookingSchema>;
 export const depositSchema = z.object({
@@ -566,6 +572,7 @@ export function guestReservation(r: Reservation) {
     ...(r.status === "waitlisted" && r.offer ? { offer: { expiresAt: r.offer.expiresAt } } : {}),
     match: r.match || ({ kind: "none" } as MatchPreference),
     ...(r.teamUpdates ? { teamUpdates: { team: r.teamUpdates.team } } : {}),
+    ...(r.smsConsent ? { smsConsent: true as const } : {}),
   };
 }
 export type GuestReservation = ReturnType<typeof guestReservation>;

@@ -1548,7 +1548,7 @@
   align-items: center;
   gap: 40px;
   padding: 0 30px;
-  height: 65px;
+  height: 64px;
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
@@ -2200,7 +2200,7 @@
 .eyebrow { color: var(--accent); font-size: 11px; letter-spacing: .12em; }
 .preview { color: var(--muted); background: var(--surface); border-color: var(--line); padding: 9px 20px; font-size: 10px; }
 .preview a { color: var(--accent); font-weight: 400; }
-.leanHeader { height: 64px; background: var(--paper); gap: 32px; }
+.leanHeader { background: var(--paper); gap: 32px; }
 .leanBrand { font-size: 15px; letter-spacing: .04em; text-transform: uppercase; }
 .leanBrand::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 12px; background: var(--accent); }
 .leanBrand span { font-family: var(--font-body); text-transform: none; letter-spacing: 0; }

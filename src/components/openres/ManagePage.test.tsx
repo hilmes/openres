@@ -31,6 +31,8 @@ it("lets a waitlisted guest confirm a table that is being held for them", async 
   await waitFor(() => expect(sent.at(-1)).toMatchObject({ url: `/api/openres/reservations/${id}`, method: "PATCH", body: { status: "confirmed", version: 2 } }));
   await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm my table" })).toBeNull());
   expect(screen.getByText("Confirmed")).toBeVisible();
+  expect(screen.queryByRole("dialog", { name: "Pay your deposit" })).toBeNull();
+  expect(sent.some(({ method }) => method === "POST")).toBe(false);
 });
 
 it("shows the plain waitlist message with no offer or once the offer has lapsed", async () => {
@@ -46,13 +48,14 @@ it("lets a guest change the team they are with and stop team emails from their l
   serve(booked, { ...booked, version: 3, match: { kind: "fixture", fixture, side: "away" }, teamUpdates: undefined });
   render(<ManagePage />);
   expect(await screen.findByText("Arsenal vs Chelsea (with Arsenal)")).toBeVisible();
-  expect(screen.getByText(/We will email you when Arsenal are showing here again/)).toBeVisible();
+  expect(screen.getByText(/You asked to hear when Arsenal are showing again/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Stop team emails" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: /Change reservation/ }));
   expect(screen.getByLabelText("Supporting")).toHaveValue("home");
-  const optIn = screen.getByRole("checkbox", { name: /Email me when my team is showing/ });
+  const optIn = screen.getByRole("checkbox", { name: /Email me when Arsenal are showing/ });
   expect(optIn).toBeChecked();
   fireEvent.change(screen.getByLabelText("Supporting"), { target: { value: "away" } });
-  fireEvent.click(optIn);
+  expect(screen.getByRole("checkbox", { name: /Email me when Chelsea are showing/ })).not.toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(sent.at(-1)).toMatchObject({ method: "PATCH", body: { match: { kind: "fixture", fixture, side: "away" }, teamUpdates: false } }));
   expect(await screen.findByText("Arsenal vs Chelsea (with Chelsea)")).toBeVisible();

@@ -26,9 +26,11 @@ import {
   type MatchPreference,
   type Settings,
 } from "@/lib/openres/model";
+import { smsNumber } from "@/lib/openres/sms-phone";
 import { api, downloadCalendar, ErrorMessage, Modal } from "./shared";
 import { MatchPicker } from "./MatchPicker";
 import { usePaths } from "./paths";
+import { usePublicDemo } from "./PublicDemo";
 import { PaymentSlot } from "./payment";
 import styles from "./openres.module.css";
 
@@ -38,6 +40,7 @@ type Availability = {
   advanceDays: number;
   duration: number;
   local: boolean;
+  smsEnabled?: boolean;
   deposit?: Settings["deposit"] & { currency: string };
 };
 type PaymentStep = Receipt & { payment: { clientSecret: string; amount: number; currency: string; expiresAt?: string; resumable?: boolean } };
@@ -71,6 +74,7 @@ export function BookingWidget({
   onBooked,
 }: BookingWidgetProps) {
   const paths = usePaths();
+  const publicDemo = usePublicDemo();
   const [match, setMatch] = useState<MatchPreference | null>(
     initialMatch || (venue.features.fixtures || fixtures || initialFixtureId ? null : { kind: "none" }),
   );
@@ -100,6 +104,7 @@ export function BookingWidget({
   // A guest who closed the card form while the provider can resume it: their table is still held.
   const [held, setHeld] = useState<PaymentStep | null>(null);
   const [busy, setBusy] = useState(false);
+  const [wantsSms, setWantsSms] = useState(false);
   const [bookingError, setBookingError] = useState("");
   const [notice, setNotice] = useState("");
   const [showAll, setShowAll] = useState(false);
@@ -138,14 +143,19 @@ export function BookingWidget({
     requestId.current = crypto.randomUUID();
     requestKey.current = crypto.randomUUID();
     setBookingError("");
+    setWantsSms(false);
     setSelection({ time, waitlist });
   };
   const book = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selection || busy) return;
-    setBusy(true);
     setBookingError("");
     const form = new FormData(event.currentTarget);
+    if (wantsSms && !smsNumber(String(form.get("phone") || "").trim())) {
+      setBookingError("Enter a phone number with its country code to receive texts.");
+      return;
+    }
+    setBusy(true);
     try {
       const result = await api<Receipt & Partial<PaymentStep>>(`${paths.api}/reservations`, {
         method: "POST",
@@ -159,6 +169,7 @@ export function BookingWidget({
           name: form.get("name"),
           email: form.get("email"),
           phone: form.get("phone"),
+          ...(wantsSms ? { smsConsent: true } : {}),
           notes: form.get("notes"),
           website: form.get("website"),
           match,
@@ -370,13 +381,15 @@ export function BookingWidget({
               ) : data && !data.enabled ? (
                 <div className={styles.empty}>
                   <h3>Online booking is closed.</h3>
-                  <p>Contact the venue for assistance.</p>
-                  <a
-                    href={`mailto:${venue.contactEmail}`}
-                    className={styles.primaryButton}
-                  >
-                    Contact the venue <ArrowUpRight size={15} />
-                  </a>
+                  {!publicDemo && <>
+                    <p>Contact the venue for assistance.</p>
+                    <a
+                      href={`mailto:${venue.contactEmail}`}
+                      className={styles.primaryButton}
+                    >
+                      Contact the venue <ArrowUpRight size={15} />
+                    </a>
+                  </>}
                 </div>
               ) : data && slots.length ? (
                 <>
@@ -425,10 +438,10 @@ export function BookingWidget({
                 </button>
               </div>
             )}
-            <p className={styles.bookingFoot}>
+            {!publicDemo && <p className={styles.bookingFoot}>
               For parties of more than {ONLINE_PARTY_LIMIT}, <a href={`mailto:${venue.contactEmail}`}>contact the venue</a>.{" "}
               <a href={`mailto:${venue.contactEmail}`}>Need help?</a>
-            </p>
+            </p>}
           </section>
         </>
       )}
@@ -479,66 +492,75 @@ export function BookingWidget({
                 />
               </label>
             )}
-            <label>
-              Full name
-              <input
-                name="name"
-                autoComplete="name"
-                required
-                minLength={2}
-                maxLength={100}
-                placeholder="Your first and last name"
-              />
-            </label>
-            <div className={styles.formGrid}>
+            {!publicDemo && <>
               <label>
-                Email
+                Full name
                 <input
-                  name="email"
-                  type="email"
-                  autoComplete="email"
+                  name="name"
+                  autoComplete="name"
                   required
-                  maxLength={254}
-                  placeholder="you@example.com"
+                  minLength={2}
+                  maxLength={100}
+                  placeholder="Your first and last name"
                 />
               </label>
+              <div className={styles.formGrid}>
+                <label>
+                  Email
+                  <input
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    maxLength={254}
+                    placeholder="you@example.com"
+                  />
+                </label>
+                <label>
+                  {wantsSms ? "Phone with country code" : "Phone (optional)"}
+                  <input
+                    name="phone"
+                    type="tel"
+                    autoComplete="tel"
+                    minLength={7}
+                    maxLength={32}
+                    required={wantsSms}
+                    placeholder={wantsSms ? "+1 212 555 0100" : "(212) 555-0100"}
+                  />
+                </label>
+              </div>
+              {data?.smsEnabled && (
+                <label className={styles.checkRow}>
+                  <input type="checkbox" checked={wantsSms} onChange={(event) => setWantsSms(event.currentTarget.checked)} />
+                  <span>Text me a confirmation and reminder for this reservation from {venue.name}. Optional. Message and data rates may apply. Reply STOP to opt out.</span>
+                </label>
+              )}
               <label>
-                Phone (optional)
-                <input
-                  name="phone"
-                  type="tel"
-                  autoComplete="tel"
-                  minLength={7}
-                  maxLength={32}
-                  placeholder="(212) 555-0100"
+                Seating requests (optional)
+                <textarea
+                  name="notes"
+                  defaultValue={initialNotes}
+                  maxLength={1000}
+                  rows={3}
+                  placeholder="Anything we need to arrange for this visit?"
                 />
               </label>
-            </div>
-            <label>
-              Seating requests (optional)
-              <textarea
-                name="notes"
-                defaultValue={initialNotes}
-                maxLength={1000}
-                rows={3}
-                placeholder="Anything we need to arrange for this visit?"
-              />
-            </label>
-            {supportedTeam(match) && (
-              <label className={styles.checkRow}>
-                <input type="checkbox" name="teamUpdates" />
-                <span>Email me when {supportedTeam(match)} are showing at {venue.name} again. Optional; you can stop it from your reservation link.</span>
-              </label>
-            )}
+              {supportedTeam(match) && (
+                <label className={styles.checkRow}>
+                  <input type="checkbox" name="teamUpdates" />
+                  <span>Email me when {supportedTeam(match)} are showing at {venue.name} again. Optional; you can stop it from your reservation link.</span>
+                </label>
+              )}
+            </>}
             <label className={styles.honeypot} aria-hidden="true">
               Website
               <input name="website" tabIndex={-1} autoComplete="off" />
             </label>
             <ErrorMessage error={bookingError} />
             <p className={styles.finePrint}>
-              Contact details are used to manage your reservation. {venue.name}{" "}
-              keeps venue-only visit history. You can change or cancel using
-              your private confirmation link.
+              {publicDemo
+                ? "This reservation uses a sample guest. The private link expires at the next hourly reset."
+                : `Contact details are used to manage your reservation. ${venue.name} keeps venue-only visit history. You can change or cancel using your private confirmation link.`}
             </p>
             <button className={styles.primaryButton} disabled={busy}>
               {busy

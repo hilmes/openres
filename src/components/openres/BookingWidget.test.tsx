@@ -12,8 +12,10 @@ const fixture: BookingFixture = {
   competition: "PL",
 };
 let submitted: Record<string, unknown> | undefined;
+let smsEnabled: boolean;
 beforeEach(() => {
   submitted = undefined;
+  smsEnabled = false;
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");
   };
@@ -31,6 +33,7 @@ beforeEach(() => {
             enabled: true,
             advanceDays: 30,
             duration: 90,
+            smsEnabled,
           }),
         };
       submitted = JSON.parse(String(options?.body));
@@ -146,4 +149,26 @@ describe("fixture-first reservation flow", () => {
     expect(screen.getByText("No match preference")).toBeVisible();
     await screen.findByRole("button", { name: "Reserve at 6:00 PM" });
   });
+});
+
+it("makes phone required only when the guest requests reservation texts", async () => {
+  smsEnabled = true;
+  render(<BookingWidget initialDate={date} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Reserve at 6:00 PM" }));
+  const consent = screen.getByRole("checkbox", { name: /Text me a confirmation/ });
+  expect(consent).not.toBeChecked();
+  expect(screen.getByLabelText("Phone (optional)")).not.toBeRequired();
+  fireEvent.click(consent);
+  const phone = screen.getByLabelText("Phone with country code");
+  expect(phone).toBeRequired();
+  fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "Test Guest" } });
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: "guest@example.com" } });
+  fireEvent.change(phone, { target: { value: "2125550100" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm reservation" }));
+  expect(await screen.findByText(/Enter a phone number with its country code/)).toBeVisible();
+  expect(submitted).toBeUndefined();
+  fireEvent.change(phone, { target: { value: "+1 212 555 0100" } });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm reservation" }));
+  await screen.findByText("Your reservation is confirmed");
+  expect(submitted).toMatchObject({ smsConsent: true, phone: "+1 212 555 0100" });
 });

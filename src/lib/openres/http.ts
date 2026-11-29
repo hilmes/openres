@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { currentStaff } from './auth';
 import { BookingError } from "./model";
-import { localMode } from "./store";
+import { localMode, publicDemoMode } from "./demo-mode";
 import { verifyManagementToken } from "./service";
 
 export function json(body: unknown, status = 200) {
@@ -84,6 +84,7 @@ export async function staffAccess(
   request: Request,
   manager = false,
 ): Promise<{ actor: string; manager: boolean } | Response> {
+  if (publicDemoMode()) return { actor: "Public demo", manager: true };
   if (
     localMode() &&
     ["localhost", "127.0.0.1", "[::1]"].includes(new URL(request.url).hostname)

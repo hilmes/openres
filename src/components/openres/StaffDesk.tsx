@@ -59,6 +59,7 @@ import { tableReservationAt } from "./FloorMap";
 import { ShiftFloor } from "./ShiftFloor";
 import { SettingsPanel } from "./SettingsPanel";
 import { usePaths } from "./paths";
+import { usePublicDemo } from "./PublicDemo";
 import { SupporterPanel, SupporterTally } from "./Supporters";
 import styles from "./openres.module.css";
 
@@ -68,17 +69,26 @@ type DeskData = {
   visitSummaries?: Record<string, VisitSummary>;
   settings: Settings;
   manager: boolean;
+  checkDepositAvailable?: boolean;
   local: boolean;
 };
 type Tab = "reservations" | "waitlist" | "guests" | "settings";
 const DEPOSIT_LABEL = {
   pending: "not yet paid. The table is held until the time to pay runs out.",
   paid: "paid. Take it off the bill when the party settles.",
-  applied: "applied to the bill.",
+  applied: "marked applied in OpenRes.",
   refunded: "refunded.",
   forfeited: "kept (late cancellation or no-show).",
   void: "never paid.",
 } as const;
+function deskDepositLabel(payment: NonNullable<Reservation["payment"]>, status: Status, pointOfSale?: boolean) {
+  if (payment.reconciliation === "cancel") return "cancellation pending with the payment provider.";
+  if (payment.reconciliation === "refund" || (status === "cancelled" && payment.status === "paid")) return "paid. Refund outstanding.";
+  if (payment.checkDeposit)
+    return payment.checkDeposit.status === "recorded" ? `credited to check ${payment.checkDeposit.checkId}.` : `check ${payment.checkDeposit.checkId} credit is unconfirmed.`;
+  if (pointOfSale && (payment.status === "paid" || payment.status === "applied")) return "paid. No check credit recorded.";
+  return DEPOSIT_LABEL[payment.status];
+}
 const offerTime = (iso: string) => new Date(iso).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone });
 type View = "list" | "floor" | "timeline";
 function NewReservation({
@@ -97,6 +107,7 @@ function NewReservation({
   tableId?: string;
 }) {
   const paths = usePaths();
+  const publicDemo = usePublicDemo();
   const [id] = useState(() => crypto.randomUUID());
   const [source, setSource] = useState<string>(initialSource);
   const [busy, setBusy] = useState(false);
@@ -158,7 +169,7 @@ function NewReservation({
         )}
         <ErrorMessage error={error} />
         <div className={styles.formGrid}>
-          <label>
+          {!publicDemo && <label>
             Guest name
             <input
               name="name"
@@ -168,7 +179,7 @@ function NewReservation({
               autoComplete="off"
               placeholder="First and last name"
             />
-          </label>
+          </label>}
           <label>
             Party size
             <select name="partySize" defaultValue="2">
@@ -195,14 +206,16 @@ function NewReservation({
               required
             />
           </label>
-          <label>
-            Email (optional)
-            <input name="email" type="email" maxLength={254} />
-          </label>
-          <label>
-            Phone (optional)
-            <input name="phone" type="tel" maxLength={32} />
-          </label>
+          {!publicDemo && <>
+            <label>
+              Email (optional)
+              <input name="email" type="email" maxLength={254} />
+            </label>
+            <label>
+              Phone (optional)
+              <input name="phone" type="tel" maxLength={32} />
+            </label>
+          </>}
           <label>
             Seating area
             <select name="area">
@@ -226,7 +239,7 @@ function NewReservation({
           Requested match (leave blank for no preference)
           <input name="match" maxLength={240} />
         </label>}
-        <label>
+        {!publicDemo && <label>
           Guest notes
           <textarea
             name="notes"
@@ -234,13 +247,14 @@ function NewReservation({
             maxLength={1000}
             placeholder="Dietary needs, occasion, seating requests…"
           />
-        </label>
+        </label>}
         <p className={styles.finePrint}>
           {waitlist
             ? "No table is held until this guest is confirmed or seated."
             : "A suitable table is assigned automatically. Walk-ins are seated immediately."}{" "}
-          A confirmation email is sent when an email address is supplied and
-          delivery is configured.
+          {publicDemo
+            ? "OpenRes assigns a sample guest."
+            : "A confirmation email is sent when an email address is supplied and delivery is configured."}
         </p>
         <button disabled={busy} className={styles.primaryButton}>
           {busy ? "Saving…" : waitlist ? "Add to waitlist" : "Add reservation"}
@@ -262,6 +276,7 @@ function ReservationEditor({
   onSave: (changes: Record<string, unknown>) => Promise<boolean>;
   onClose: () => void;
 }) {
+  const publicDemo = usePublicDemo();
   return (
     <Modal title={`Edit ${r.name}`} busy={busy} onClose={onClose}>
       <form
@@ -340,18 +355,20 @@ function ReservationEditor({
             <option value="neutral">Neutral</option>
           </select>
         </label>}
-        <label>
-          Guest notes
-          <textarea name="notes" defaultValue={r.notes} maxLength={1000} />
-        </label>
-        <label>
-          Staff notes · private
-          <textarea
-            name="staffNotes"
-            defaultValue={r.staffNotes}
-            maxLength={2000}
-          />
-        </label>
+        {!publicDemo && <>
+          <label>
+            Guest notes
+            <textarea name="notes" defaultValue={r.notes} maxLength={1000} />
+          </label>
+          <label>
+            Staff notes · private
+            <textarea
+              name="staffNotes"
+              defaultValue={r.staffNotes}
+              maxLength={2000}
+            />
+          </label>
+        </>}
         <button disabled={busy} className={styles.primaryButton}>
           {busy ? "Saving…" : "Save changes"}
         </button>
@@ -361,6 +378,7 @@ function ReservationEditor({
 }
 export function StaffDesk({ local = false }: { local?: boolean }) {
   const paths = usePaths();
+  const publicDemo = usePublicDemo();
   const [date, setDate] = useState(() => venueNow().date);
   const [tab, setTab] = useState<Tab>("reservations");
   const [view, setView] = useState<View>("floor");
@@ -385,7 +403,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
     timeString(Math.floor(venueNow().minutes / 15) * 15),
   );
   const [tableFilter, setTableFilter] = useState<string | null>(null);
-  const [confirmation, setConfirmation] = useState<Status | null>(null);
+  const [confirmation, setConfirmation] = useState<Status | "check_deposit" | null>(null);
   const generation = useRef(0);
   const serviceGeneration = useRef(0);
   function resetServiceSelection() {
@@ -594,7 +612,10 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
       await load(true);
       return true;
     } catch (e) {
-      if (service === serviceGeneration.current && !hidden.current) setError((e as Error).message);
+      if (service === serviceGeneration.current && !hidden.current) {
+        if (changes.action === "record_check_deposit") await load(true);
+        if (service === serviceGeneration.current && !hidden.current) setError((e as Error).message);
+      }
       return false;
     } finally {
       setBusy(false);
@@ -641,7 +662,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
         <LockKeyhole size={28} />
         <h1>Guest details hidden</h1>
         <p>
-          {local
+          {publicDemo ? "Public demo" : local
             ? "Local preview"
             : "Open the desk to check your staff access again."}
         </p>
@@ -1112,12 +1133,12 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                           <small>{selectedVisits?.matchedBy ? `Matched by booking ${selectedVisits.matchedBy}. Shared contact details can represent different guests.` : "No matching contact evidence. Guests are never linked by name alone."}</small>
                         </section>
                         <div className={styles.detailContacts}>
-                          {selected.email && (
+                          {!publicDemo && selected.email && (
                             <a href={`mailto:${selected.email}`}>
                               {selected.email}
                             </a>
                           )}
-                          {selected.phone && (
+                          {!publicDemo && selected.phone && (
                             <a href={`tel:${selected.phone}`}>
                               {selected.phone}
                             </a>
@@ -1137,12 +1158,24 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                           <div className={styles.detailNote}>
                             <span>DEPOSIT</span>
                             <p>
-                              {moneyLabel(selected.payment.amount, selected.payment.currency)} {selected.status === "cancelled" && selected.payment.status === "paid"
-                                ? "paid. Refund outstanding."
-                                : DEPOSIT_LABEL[selected.payment.status]}
-                              {selected.payment.refundFailed && " The provider refused the refund."}
+                              {moneyLabel(selected.payment.amount, selected.payment.currency)} {deskDepositLabel(selected.payment, selected.status, data?.checkDepositAvailable)}
+                              {selected.payment.refundFailed && " The refund still needs confirmation from the provider."}
                             </p>
-                            {data?.manager && ["paid", "forfeited"].includes(selected.payment.status) && (
+                            {data?.checkDepositAvailable && !selected.payment.reconciliation &&
+                              ["paid", "applied"].includes(selected.payment.status) && ["seated", "completed"].includes(selected.status) &&
+                              selected.payment.checkDeposit?.status !== "recorded" && (
+                                <button className={styles.textButton} disabled={busy} onClick={() => {
+                                  if (selected.payment?.checkDeposit)
+                                    void update({ action: "record_check_deposit", checkId: selected.payment.checkDeposit.checkId });
+                                  else {
+                                    setError("");
+                                    setConfirmation("check_deposit");
+                                  }
+                                }}>
+                                  {selected.payment.checkDeposit ? "Retry check credit" : "Record deposit on check"}
+                                </button>
+                              )}
+                            {data?.manager && !selected.payment.checkDeposit && ["paid", "forfeited"].includes(selected.payment.status) && (
                               <button className={styles.textButton} disabled={busy} onClick={() => update({ action: "refund_deposit" })}>
                                 Refund deposit
                               </button>
@@ -1205,7 +1238,9 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                                   : "Choose table on floor"}
                             </button>
                           )}
-                          {TRANSITIONS[selected.status].map((next) => (
+                          {TRANSITIONS[selected.status]
+                            .filter((next) => selected.payment?.status !== "pending" || !["arrived", "seated", "no_show"].includes(next))
+                            .map((next) => (
                             <button
                               key={next}
                               disabled={busy}
@@ -1242,10 +1277,10 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                               className={styles.textButton}
                               onClick={() => setEditOpen(true)}
                             >
-                              Edit reservation &amp; notes
+                              {publicDemo ? "Edit reservation" : "Edit reservation & notes"}
                             </button>
                           )}
-                          {!["confirmed", "arrived", "waitlisted"].includes(
+                          {!publicDemo && !["confirmed", "arrived", "waitlisted"].includes(
                             selected.status,
                           ) && (
                             <form
@@ -1279,7 +1314,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                           <summary>Data source</summary>
                           <p>
                             {selected.provenance
-                              ? `${selected.provenance.environment === "local_preview" ? "Local sample" : "OpenRes"} · ${selected.provenance.createdBy === "staff" ? "Entered by staff" : "Entered by guest"} · ${selected.source}`
+                              ? `${publicDemo ? "Public demo" : selected.provenance.environment === "local_preview" ? "Local sample" : "OpenRes"} · ${selected.provenance.createdBy === "staff" ? "Entered by staff" : "Entered by guest"} · ${selected.source}`
                               : "Legacy record · source evidence was not recorded"}
                           </p>
                           {selected.provenance && (
@@ -1384,7 +1419,25 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
           onClose={() => setEditOpen(false)}
         />
       )}
-      {confirmation && selected && (
+      {confirmation === "check_deposit" && selected && selected.payment?.checkDeposit?.status !== "recorded" && (
+        <Modal busy={busy} title="Record deposit on check" onClose={() => setConfirmation(null)}>
+          <form className={styles.bookingForm} onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            void update({ action: "record_check_deposit", checkId: selected.payment?.checkDeposit?.checkId ?? form.get("checkId") });
+          }}>
+            <label>
+              Check reference from your point of sale
+              <input name="checkId" required maxLength={120} readOnly={!!selected.payment?.checkDeposit} defaultValue={selected.payment?.checkDeposit?.checkId} />
+            </label>
+            <ErrorMessage error={error} />
+            <button className={styles.primaryButton} disabled={busy}>
+              {selected.payment?.checkDeposit ? "Retry check credit" : "Record deposit"}
+            </button>
+          </form>
+        </Modal>
+      )}
+      {confirmation && confirmation !== "check_deposit" && selected && (
         <Modal
           busy={busy}
           title={

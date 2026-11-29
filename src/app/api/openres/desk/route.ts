@@ -11,7 +11,9 @@ import {
 import {
   advanceWaitlist,
   advanceWaitlistIfDue,
+  checkDepositAvailable,
   createReservation,
+  recordCheckDeposit,
   purgeIfDue,
   refundDepositNow,
   settleDeposit,
@@ -48,6 +50,7 @@ export async function GET(request: Request) {
         : { visitSummaries: await readVisitSummaries(reservations) }),
       settings,
       manager: access.manager,
+      checkDepositAvailable: params.get("view") !== "guests" && checkDepositAvailable(),
       local: localMode(),
     });
   });
@@ -78,6 +81,10 @@ export async function PATCH(request: Request) {
     if (raw.action === "refund_deposit") {
       if (!access.manager) return json({ error: "Manager access is required." }, 403);
       return json({ reservation: await refundDepositNow(raw.id, access.actor), emailed: false });
+    }
+    if (raw.action === "record_check_deposit") {
+      const checkId = z.string().trim().min(1).max(120).parse(raw.checkId);
+      return json({ reservation: await recordCheckDeposit(raw.id, checkId, access.actor), emailed: false });
     }
     const updated = await updateReservation(raw.id, raw, access.actor);
     const reservation = (["cancelled", "no_show", "completed"].includes(updated.status) ? await settleDeposit(raw.id) : null) || updated;

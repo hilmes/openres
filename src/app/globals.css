@@ -56,3 +56,11 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+.public-demo-banner {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--accent);
+  background: var(--accent-wash);
+  color: var(--ink);
+  font: 13px/1.5 var(--font-mono);
+  text-align: center;
+}

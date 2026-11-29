@@ -251,3 +251,38 @@ it("seats a party too big for the tapped table on the combination that includes 
   expect(screen.getByRole("option", { name: "T15+16 · 13 seats · Dining room" })).toBeInTheDocument();
   expect(screen.queryByRole("option", { name: /^T13 / })).toBeNull();
 });
+
+it("lets staff correct a rejected check reference and shows the verified credit", async () => {
+  reservation.status = "seated";
+  const payment = { amount: 4000, currency: "usd", status: "paid" as const, intentId: "test-payment", refundableUntil: "" };
+  reservation.payment = payment;
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, options?: RequestInit) => {
+    if (options?.method === "PATCH") {
+      const patch = JSON.parse(String(options.body));
+      mutations.push(patch);
+      if (patch.checkId === "wrong-check")
+        return { ok: false, status: 422, json: async () => ({ error: "Check the reference and try again." }) };
+      reservation = {
+        ...reservation,
+        payment: { ...payment, checkDeposit: { checkId: patch.checkId, status: "recorded" } },
+      };
+      return { ok: true, json: async () => ({ reservation, emailed: false }) };
+    }
+    return { ok: true, json: async () => ({ reservations: [reservation], settings: DEFAULT_SETTINGS, manager: false, checkDepositAvailable: true, local: false }) };
+  }));
+  render(<StaffDesk />);
+  fireEvent.click(await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ }));
+  expect(screen.getByText(/No check credit recorded/)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Record deposit on check" }));
+  const reference = screen.getByLabelText("Check reference from your point of sale");
+  fireEvent.change(reference, { target: { value: "wrong-check" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Record deposit$/ }));
+  await waitFor(() => expect(screen.getAllByText("Check the reference and try again.").length).toBeGreaterThan(0));
+  fireEvent.change(reference, { target: { value: "check-42" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Record deposit$/ }));
+  expect(await screen.findByText(/credited to check check-42/)).toBeVisible();
+  expect(mutations).toEqual([
+    { id: reservation.id, version: 1, action: "record_check_deposit", checkId: "wrong-check" },
+    { id: reservation.id, version: 1, action: "record_check_deposit", checkId: "check-42" },
+  ]);
+});

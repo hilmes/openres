@@ -112,6 +112,17 @@ describe("retention period", () => {
     expect((await readReservation(later.id))?.name).toBe(FORMER_GUEST);
   });
 
+  it("keeps a superseded team consent off the audience when a newer visit ages out", async () => {
+    settings({ retentionDays: 30 });
+    const match = { kind: "fixture", side: "home", fixture: { id: "test", home: "Home FC", away: "Away FC", date: "2026-09-01", time: "18:00", competition: "Cup" } } as const;
+    const older = seed({ match, date: "2026-11-20", status: "confirmed", createdAt: "2026-07-01T12:00:00Z", teamUpdates: { team: "Home FC", at: "2026-07-01T12:00:00Z" } });
+    seed({ match, createdAt: "2026-08-01T12:00:00Z", teamUpdates: undefined });
+    expect((await purgeExpired("System", now)).removed).toBe(1);
+    const retained = await readReservation(older.id);
+    expect(retained?.name).toBe(older.name);
+    expect(retained?.teamUpdates).toBeUndefined();
+  });
+
   it("stops counting removed visits toward a returning guest and cannot be replayed into a receipt", async () => {
     settings({ retentionDays: 30 });
     const old = seed({ requestKeyHash: undefined });

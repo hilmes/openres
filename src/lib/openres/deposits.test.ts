@@ -10,7 +10,16 @@ vi.mock("server-only", () => ({}));
 /** A stand-in provider: payments live in memory and "the guest pays" by flipping a flag. */
 const provider = vi.hoisted(() => {
   const intents = new Map<string, { amount: number; paid: boolean; refunded: boolean; cancelled: boolean }>();
-  const state = { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, beforeResumeReturns: undefined as (() => void | Promise<void>) | undefined, intents };
+  const state = {
+    installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, intents,
+    beforeResumeReturns: undefined as (() => void | Promise<void>) | undefined,
+    beforeCancel: undefined as ((id: string) => void | "pending" | Promise<void | "pending">) | undefined,
+    beforeRefundReturns: undefined as (() => void | Promise<void>) | undefined,
+    refundKeys: [] as string[],
+    refundCount: 0,
+    loseRefundResponse: false,
+  };
+  const refunds = new Map<string, Promise<void>>();
   const adapter = {
     currency: "usd",
     async create({ reservationId, amount }: { reservationId: string; amount: number }) {
@@ -21,14 +30,26 @@ const provider = vi.hoisted(() => {
     },
     async status(id: string) {
       const intent = intents.get(id)!;
-      return { paid: intent.paid && !intent.cancelled, amount: intent.amount };
+      return { paid: intent.paid && !intent.cancelled, amount: intent.amount, cancelled: intent.cancelled, refunded: intent.refunded };
     },
-    async refund(id: string) {
+    async refund(id: string, key?: string) {
       if (state.failRefund) throw new Error("refund refused");
-      intents.get(id)!.refunded = true;
+      const attempt = async () => {
+        state.refundCount += 1;
+        await state.beforeRefundReturns?.();
+        intents.get(id)!.refunded = true;
+        if (state.loseRefundResponse) throw new Error("refund response lost");
+      };
+      if (!key) return attempt();
+      state.refundKeys.push(key);
+      if (!refunds.has(key)) refunds.set(key, attempt());
+      await refunds.get(key);
     },
     async cancel(id: string) {
-      intents.get(id)!.cancelled = true;
+      if (await state.beforeCancel?.(id) === "pending") return;
+      const intent = intents.get(id)!;
+      if (intent.paid) throw new Error("payment already captured");
+      intent.cancelled = true;
     },
     // Optional in the contract: a provider without it cannot hand an unfinished payment back.
     get resume() {
@@ -42,15 +63,45 @@ const provider = vi.hoisted(() => {
         : undefined;
     },
   };
-  return { state, adapter };
+  return { state, adapter, refunds };
 });
-vi.mock("@/config/payments", () => ({ get paymentAdapter() { return provider.state.installed ? provider.adapter : null; } }));
+vi.mock("./payment-provider", () => ({ depositProvider: () => provider.state.installed ? provider.adapter : null }));
+const pointOfSale = vi.hoisted(() => ({
+  installed: false,
+  enableFakeAdapter: false,
+  loseResponse: false,
+  invalidChecks: new Set<string>(),
+  keys: [] as string[],
+  beforeRejection: undefined as (() => void | Promise<void>) | undefined,
+  credits: new Map<string, { reservationId: string; checkId: string; amount: number; currency: string }>(),
+}));
+vi.mock("@/config/point-of-sale", () => ({
+  get pointOfSaleAdapter() {
+    if (!pointOfSale.installed) return null;
+    return {
+      async recordDeposit({ idempotencyKey, ...credit }: { idempotencyKey: string; reservationId: string; checkId: string; amount: number; currency: string }) {
+        pointOfSale.keys.push(idempotencyKey);
+        if (pointOfSale.invalidChecks.has(credit.checkId)) {
+          await pointOfSale.beforeRejection?.();
+          return "not_recorded" as const;
+        }
+        if (!pointOfSale.credits.has(idempotencyKey)) pointOfSale.credits.set(idempotencyKey, credit);
+        if (pointOfSale.loseResponse) throw new Error("check response lost");
+        return "recorded" as const;
+      },
+    };
+  },
+}));
+vi.mock("./demo-mode", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./demo-mode")>();
+  return { ...actual, suppressOutboundIntegrations: () => !pointOfSale.enableFakeAdapter && actual.suppressOutboundIntegrations() };
+});
 
 import { depositDue, DEFAULT_SETTINGS, guestReservation, NO_DEPOSIT, TABLES, type Settings } from "./model";
-import { confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
+import { advanceWaitlist, confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
 import { readReservation, readSettings } from "./store";
 import { PATCH as deskUpdate } from "@/app/api/openres/desk/route";
-import { GET as guestRead, POST as guestPayment } from "@/app/api/openres/reservations/[id]/route";
+import { GET as guestRead, PATCH as guestUpdate, POST as guestPayment } from "@/app/api/openres/reservations/[id]/route";
 
 const folder = mkdtempSync(join(tmpdir(), "openres-deposits-test-"));
 const file = join(folder, "reservations.sqlite");
@@ -74,6 +125,17 @@ async function paidBooking(patch = {}) {
   pay(reservation.id);
   return confirmPayment(reservation.id, later(1));
 }
+const deskAction = (reservationId: string, action: string, fields = {}) => deskUpdate(new Request("http://127.0.0.1/api/openres/desk", {
+  method: "PATCH",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ id: reservationId, action, ...fields }),
+}));
+const guestRequest = (id: string, token: string, method = "GET", data?: unknown) => new Request(`http://127.0.0.1/api/openres/reservations/${id}`, {
+  method,
+  headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+  ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+});
+const guestContext = (id: string) => ({ params: Promise.resolve({ id }) });
 const guestCancel = async (id: string, at: Date) => {
   await updateReservation(id, { version: (await readReservation(id))!.version, status: "cancelled" }, undefined, at);
   return settleDeposit(id, at);
@@ -94,7 +156,14 @@ beforeAll(async () => {
 beforeEach(() => {
   db.exec("DELETE FROM openres_reservations; DELETE FROM openres_limits;");
   provider.state.intents.clear();
-  Object.assign(provider.state, { installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false, beforeResumeReturns: undefined });
+  provider.refunds.clear();
+  Object.assign(provider.state, {
+    installed: true, failCreate: false, failRefund: false, resumable: true, failResume: false,
+    beforeResumeReturns: undefined, beforeCancel: undefined, beforeRefundReturns: undefined, refundKeys: [], refundCount: 0, loseRefundResponse: false,
+  });
+  pointOfSale.credits.clear();
+  pointOfSale.invalidChecks.clear();
+  Object.assign(pointOfSale, { installed: false, enableFakeAdapter: false, loseResponse: false, keys: [], beforeRejection: undefined });
   settings();
 });
 afterAll(() => {
@@ -176,9 +245,12 @@ describe("paying", () => {
     provider.state.failCreate = true;
     const request = input();
     await expect(createReservation(request, undefined, undefined, now)).rejects.toMatchObject({ status: 503 });
-    expect(await readReservation(request.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+    expect(await readReservation(request.id)).toMatchObject({ status: "cancelled", payment: { status: "pending", reconciliation: "cancel" } });
+    expect(provider.state.intents.size).toBe(0);
     provider.state.failCreate = false;
     expect((await book()).reservation.tableId).toBe("11");
+    await settleLapsedDeposits(date, later(1), true);
+    expect(await readReservation(request.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
   });
 });
 
@@ -190,9 +262,57 @@ describe("running out of time to pay", () => {
     expect(other.reservation.tableId).toBe("11");
     await settleLapsedDeposits(date, later(11), true);
     expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
-    expect((await readReservation(reservation.id))?.history.at(-1)).toMatchObject({ action: "Deposit not completed in time" });
+    expect((await readReservation(reservation.id))?.history.slice(-2)).toMatchObject([
+      { action: "Deposit not completed in time" },
+      { action: "Deposit cancelled by provider" },
+    ]);
     expect(provider.state.intents.get(`pi_${reservation.id}`)?.cancelled).toBe(true);
     expect((await readReservation(other.reservation.id))?.status).toBe("confirmed");
+  });
+
+  it("releases the table and retries a cancellation the provider could not verify", async () => {
+    const { reservation } = await book();
+    provider.state.beforeCancel = () => { throw new Error("provider unavailable"); };
+    await settleLapsedDeposits(date, later(11), true);
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "pending" } });
+    expect(provider.state.intents.get(reservation.payment!.intentId)?.cancelled).toBe(false);
+    expect((await book({}, undefined, later(11))).reservation.tableId).toBe("11");
+
+    provider.state.beforeCancel = undefined;
+    await settleLapsedDeposits(date, later(12), true);
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+    expect(provider.state.intents.get(reservation.payment!.intentId)?.cancelled).toBe(true);
+  });
+
+  it("waits for a final cancelled status when the provider gives a provisional acknowledgement", async () => {
+    const { reservation } = await book();
+    provider.state.beforeCancel = () => "pending";
+    await settleLapsedDeposits(date, later(11), true);
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "pending", reconciliation: "cancel" } });
+
+    provider.state.beforeCancel = undefined;
+    await settleLapsedDeposits(date, later(12), true);
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+  });
+
+  it("rechecks a legacy void whose provider cancellation was never recorded", async () => {
+    const { reservation } = await book();
+    const legacy = { ...reservation, status: "cancelled", payment: { ...reservation.payment, status: "void", settledAt: later(11).toISOString() } };
+    db.prepare("UPDATE openres_reservations SET payload = ? WHERE id = ?").run(JSON.stringify(legacy), reservation.id);
+    pay(reservation.id);
+    await settleLapsedDeposits(date, later(12), true);
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "refunded" } });
+    expect(provider.state.intents.get(reservation.payment!.intentId)?.refunded).toBe(true);
+  });
+
+  it("refunds a deposit captured between the check and the cancellation", async () => {
+    const { reservation } = await book();
+    const replacement = (await book({}, undefined, later(11))).reservation;
+    provider.state.beforeCancel = (id) => { provider.state.intents.get(id)!.paid = true; };
+    await settleLapsedDeposits(date, later(11), true);
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "refunded" } });
+    expect(provider.state.intents.get(reservation.payment!.intentId)).toMatchObject({ paid: true, refunded: true, cancelled: false });
+    expect(await readReservation(replacement.id)).toMatchObject({ tableId: "11", status: "confirmed" });
   });
 
   it("confirms a guest who paid but never came back to the page", async () => {
@@ -416,7 +536,50 @@ describe("after the booking ends", () => {
     await expect(refundDepositNow(paid.id, "manager", later(4))).rejects.toMatchObject({ status: 502 });
     provider.state.failRefund = false;
     expect(await refundDepositNow(paid.id, "manager", later(5))).toMatchObject({ payment: { status: "refunded", refundFailed: false } });
-    await expect(refundDepositNow(paid.id, "manager", later(6))).rejects.toMatchObject({ status: 409 });
+    expect(await refundDepositNow(paid.id, "manager", later(6))).toMatchObject({ payment: { status: "refunded" } });
+    expect(provider.state.refundCount).toBe(1);
+  });
+
+  it("returns a single full refund when a manager retries while the automatic refund is delayed", async () => {
+    const reservation = await paidBooking();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    provider.state.beforeRefundReturns = () => { started.resolve(); return release.promise; };
+    const automatic = guestCancel(reservation.id, later(2));
+    await started.promise;
+    let manual: ReturnType<typeof refundDepositNow> | undefined;
+    try {
+      expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "paid", reconciliation: "refund" } });
+      manual = refundDepositNow(reservation.id, "manager", later(3));
+      await vi.waitFor(() => expect(provider.state.refundKeys).toHaveLength(2));
+      release.resolve();
+      const results = await Promise.all([automatic, manual]);
+      expect(results.map((result) => result?.payment?.status)).toEqual(["refunded", "refunded"]);
+      expect(provider.state.refundCount).toBe(1);
+      expect(new Set(provider.state.refundKeys).size).toBe(1);
+      expect((await readReservation(reservation.id))?.history.filter((event) => event.action === "Deposit refunded")).toHaveLength(1);
+      expect((await refundDepositNow(reservation.id, "manager", later(4)))?.payment?.status).toBe("refunded");
+    } finally {
+      release.resolve();
+      await Promise.allSettled([automatic, manual]);
+    }
+  });
+
+  it("reads the final refund status when the provider loses the response", async () => {
+    const reservation = await paidBooking();
+    provider.state.loseRefundResponse = true;
+    expect(await guestCancel(reservation.id, later(2))).toMatchObject({ payment: { status: "refunded", refundFailed: false } });
+    expect(provider.state.refundCount).toBe(1);
+  });
+
+  it("recovers when the process stops after recording a refund due", async () => {
+    const reservation = await paidBooking();
+    await updateReservation(reservation.id, { version: reservation.version, status: "cancelled" }, "host", later(2));
+    expect(provider.state.refundCount).toBe(0);
+
+    await settleLapsedDeposits(date, later(3), true);
+    expect((await readReservation(reservation.id))?.payment?.status).toBe("refunded");
+    expect(provider.state.refundCount).toBe(1);
   });
 
   it("lets a manager return a deposit that was kept", async () => {
@@ -424,5 +587,134 @@ describe("after the booking ends", () => {
     await staff(paid.id, "no_show");
     expect(await refundDepositNow(paid.id, "manager", later(5))).toMatchObject({ payment: { status: "refunded" } });
     expect((await readReservation(paid.id))?.history.at(-1)).toMatchObject({ actor: "manager", action: "Deposit refunded" });
+  });
+});
+
+it("charges for direct booking but confirms a waitlist offer under the same policy without calling the provider", async () => {
+  settings({ waitlistOffers: true });
+  const direct = await book({ time: "19:45" });
+  expect(direct.reservation.payment).toMatchObject({ status: "pending", amount: 4000 });
+  expect(provider.state.intents.size).toBe(1);
+
+  const providerCalls = [
+    vi.spyOn(provider.adapter, "create"),
+    vi.spyOn(provider.adapter, "status"),
+    vi.spyOn(provider.adapter, "cancel"),
+    vi.spyOn(provider.adapter, "refund"),
+  ];
+  vi.setSystemTime(later(1));
+  try {
+    const { reservation, token } = await book({ waitlist: true });
+    const [offer] = await advanceWaitlist(date, later(1));
+    const context = guestContext(reservation.id);
+    const read = await guestRead(guestRequest(reservation.id, token), context);
+    expect(read.status).toBe(200);
+    expect(await read.json()).toMatchObject({
+      reservation: { status: "waitlisted", offer: { expiresAt: offer.offer?.expiresAt } },
+      depositPayable: false,
+    });
+
+    const response = await guestUpdate(guestRequest(reservation.id, token, "PATCH", { status: "confirmed", version: offer.version }), context);
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data).toMatchObject({ reservation: { status: "confirmed" }, depositPayable: false });
+    expect(data).not.toHaveProperty("payment");
+    expect(data.reservation).not.toHaveProperty("payment");
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "confirmed", tableId: offer.offer?.tableId });
+    for (const call of providerCalls) expect(call).not.toHaveBeenCalled();
+  } finally {
+    for (const call of providerCalls) call.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+describe("deposit credit on a point-of-sale check", () => {
+  const serviceStart = new Date("2026-11-13T23:00:00Z");
+  async function seatedDeposit() {
+    const reservation = await paidBooking();
+    return (await staff(reservation.id, "seated", serviceStart))!;
+  }
+
+  it("keeps the optional point of sale off in the demo", async () => {
+    pointOfSale.installed = true;
+    const seated = await seatedDeposit();
+    const response = await deskAction(seated.id, "record_check_deposit", { checkId: "check-42" });
+    expect(response.status).toBe(503);
+    expect(pointOfSale.credits.size).toBe(0);
+    expect((await readReservation(seated.id))?.payment).not.toHaveProperty("checkDeposit");
+  });
+
+  it("releases a mistyped check reference after the provider confirms that no credit was written", async () => {
+    pointOfSale.installed = true;
+    pointOfSale.enableFakeAdapter = true;
+    pointOfSale.invalidChecks.add("wrong-party-check");
+    const seated = await seatedDeposit();
+
+    const rejected = await deskAction(seated.id, "record_check_deposit", { checkId: "wrong-party-check" });
+    expect(rejected.status).toBe(422);
+    expect(pointOfSale.credits.size).toBe(0);
+    expect((await readReservation(seated.id))?.payment).not.toHaveProperty("checkDeposit");
+
+    const corrected = await deskAction(seated.id, "record_check_deposit", { checkId: "check-42" });
+    expect(corrected.status).toBe(200);
+    expect(await corrected.json()).toMatchObject({ reservation: { payment: { checkDeposit: { checkId: "check-42", status: "recorded" } } } });
+    expect([...pointOfSale.credits.values()]).toEqual([{ reservationId: seated.id, checkId: "check-42", amount: 4000, currency: "usd" }]);
+    expect(new Set(pointOfSale.keys).size).toBe(2);
+  });
+
+  it("ignores a delayed rejection after a later credit attempt is recorded", async () => {
+    pointOfSale.installed = true;
+    pointOfSale.enableFakeAdapter = true;
+    pointOfSale.invalidChecks.add("check-42");
+    const seated = await seatedDeposit();
+    const attempt = () => deskAction(seated.id, "record_check_deposit", { checkId: "check-42" });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    pointOfSale.beforeRejection = () => {
+      pointOfSale.beforeRejection = undefined;
+      started.resolve();
+      return release.promise;
+    };
+
+    const delayed = attempt();
+    await started.promise;
+    try {
+      expect((await attempt()).status).toBe(422);
+      // Staff resolved the party association in the POS and submitted the same check again.
+      pointOfSale.invalidChecks.clear();
+      expect((await attempt()).status).toBe(200);
+    } finally {
+      release.resolve();
+      await delayed;
+    }
+
+    expect((await delayed).status).toBe(422);
+    expect(pointOfSale.keys[0]).toBe(pointOfSale.keys[1]);
+    expect(pointOfSale.keys[2]).not.toBe(pointOfSale.keys[1]);
+    expect(pointOfSale.credits.size).toBe(1);
+    expect((await readReservation(seated.id))?.payment?.checkDeposit).toMatchObject({ checkId: "check-42", status: "recorded" });
+  });
+
+  it("records a single credit for the chosen check even when the provider loses its response", async () => {
+    pointOfSale.installed = true;
+    pointOfSale.enableFakeAdapter = true;
+    pointOfSale.loseResponse = true;
+    const seated = await seatedDeposit();
+    const response = await deskAction(seated.id, "record_check_deposit", { checkId: " check-42 " });
+    expect(response.status).toBe(502);
+    expect((await readReservation(seated.id))?.payment?.checkDeposit).toMatchObject({ checkId: "check-42", status: "pending" });
+    expect((await deskAction(seated.id, "record_check_deposit", { checkId: "wrong-check" })).status).toBe(409);
+    expect((await deskAction(seated.id, "refund_deposit")).status).toBe(409);
+
+    pointOfSale.loseResponse = false;
+    await staff(seated.id, "completed", new Date(serviceStart.getTime() + 3600000));
+    const completed = await deskAction(seated.id, "record_check_deposit", { checkId: "check-42" });
+    expect(completed.status).toBe(200);
+    expect(await completed.json()).toMatchObject({ reservation: { status: "completed", payment: { checkDeposit: { checkId: "check-42", status: "recorded" } } } });
+    expect((await deskAction(seated.id, "record_check_deposit", { checkId: "check-42" })).status).toBe(200);
+    expect([...pointOfSale.credits.values()]).toEqual([{ reservationId: seated.id, checkId: "check-42", amount: 4000, currency: "usd" }]);
+    expect(pointOfSale.keys).toHaveLength(2);
+    expect(pointOfSale.keys[0]).toBe(pointOfSale.keys[1]);
+    expect(guestReservation((await readReservation(seated.id))!).payment).not.toHaveProperty("checkDeposit");
   });
 });

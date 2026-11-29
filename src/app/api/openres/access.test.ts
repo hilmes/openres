@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ currentStaff:vi.fn(), readReservations:vi.fn(), readSettings:vi.fn(), recordAccessAudit:vi.fn(), readReservation:vi.fn(), visitHistory:vi.fn(), purgeExpired:vi.fn(), eraseGuest:vi.fn(), refundDepositNow:vi.fn(), supporterContacts:vi.fn(), supporterTeams:vi.fn() }));
+const mocks = vi.hoisted(() => ({ currentStaff:vi.fn(), readReservations:vi.fn(), readSupporterRecords:vi.fn(), readSettings:vi.fn(), recordAccessAudit:vi.fn(), readReservation:vi.fn(), visitHistory:vi.fn(), purgeExpired:vi.fn(), eraseGuest:vi.fn(), refundDepositNow:vi.fn(), supporterContacts:vi.fn(), supporterTeams:vi.fn() }));
 vi.mock('server-only',()=>({}));
 vi.mock('@/lib/openres/auth',()=>({currentStaff:mocks.currentStaff}));
 vi.mock('@/lib/openres/store',()=>({localMode:()=>false,...mocks}));
@@ -88,9 +88,9 @@ it('keeps the supporter list to managers, lists only one team, and audits each l
   expect((await call()).status).toBe(401);
   mocks.currentStaff.mockResolvedValue({actor:'host',manager:false});
   expect((await call('?team=Arsenal&format=csv')).status).toBe(403);
-  expect(mocks.readReservations).not.toHaveBeenCalled();
+  expect(mocks.readSupporterRecords).not.toHaveBeenCalled();
   mocks.currentStaff.mockResolvedValue({actor:'manager',manager:true});
-  mocks.readReservations.mockResolvedValue([]);
+  mocks.readSupporterRecords.mockResolvedValue([]);
   mocks.supporterTeams.mockReturnValue([{team:'Arsenal',guests:3,contactable:1}]);
   mocks.supporterContacts.mockReturnValue([
     {name:'=Formula Guest',email:'asked@example.com',team:'Arsenal',askedAt:'2026-11-12T17:00:00.000Z',lastBooked:'2026-11-13',visits:2},

@@ -32,3 +32,14 @@ it("filters the guest book by team and offers a download only where someone aske
   expect(screen.getByRole("link", { name: "Download the Arsenal supporter list" })).toHaveAttribute("href", "/api/openres/supporters?team=Arsenal&format=csv");
   expect(screen.queryByRole("link", { name: /Real Sociedad/ })).toBeNull();
 });
+
+it("lets the manager sync an empty audience and confirms the count", async () => {
+  const fetch = vi.fn(async (_url: string, options?: RequestInit) => ({
+    ok: true, status: 200, json: async () => options?.method === "POST" ? { count: 0 } : { teams: [], syncEnabled: true },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  render(<SupporterPanel filter={null} onFilter={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Sync email audience" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Email audience synced. 0 team memberships.");
+  expect(fetch).toHaveBeenLastCalledWith("/api/openres/supporters", expect.objectContaining({ method: "POST", body: "{}" }));
+});

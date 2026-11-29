@@ -1,5 +1,5 @@
 import { GuestPage } from '@/components/openres/GuestPage';
-import { localMode } from '@/lib/openres/store';
+import { localMode, publicDemoMode } from '@/lib/openres/demo-mode';
 import { dateSchema, ONLINE_PARTY_LIMIT, timeSchema } from '@/lib/openres/model';
 import { venue } from '@/config/venue';
 export const dynamic = 'force-dynamic';
@@ -10,5 +10,5 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const time = timeSchema.safeParse(params.time);
   const size = Number(params.partySize);
   const initialPartySize = Number.isInteger(size) && size >= 1 && size <= ONLINE_PARTY_LIMIT ? size : 2;
-  return <GuestPage local={localMode()} initialDate={date.success ? date.data : undefined} initialTime={time.success ? time.data : undefined} initialPartySize={initialPartySize} initialFixtureId={typeof params.fixture === 'string' ? params.fixture : undefined} />;
+  return <GuestPage local={localMode()} initialDate={date.success ? date.data : undefined} initialTime={time.success ? time.data : undefined} initialPartySize={initialPartySize} initialFixtureId={!publicDemoMode() && typeof params.fixture === 'string' ? params.fixture : undefined} />;
 }

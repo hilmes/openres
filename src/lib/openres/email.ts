@@ -2,10 +2,10 @@ import 'server-only';
 import { Resend } from 'resend';
 import { venue } from '@/config/venue';
 import { dateLabel, timeLabel, matchLabel, moneyLabel, STATUS_LABEL, type Reservation } from './model';
-import { localMode } from './store';
+import { suppressOutboundIntegrations } from './demo-mode';
 import { managementToken } from './service';
 export async function sendReservationEmail(reservation: Reservation) {
-  if (localMode() || !process.env.RESEND_API_KEY || !process.env.OPENRES_EMAIL_FROM || !reservation.email) return false;
+  if (suppressOutboundIntegrations() || !process.env.RESEND_API_KEY || !process.env.OPENRES_EMAIL_FROM || !reservation.email) return false;
   // Nothing is confirmed until the deposit is paid.
   if (reservation.payment?.status === 'pending') return false;
   try {
@@ -24,7 +24,7 @@ export async function sendReservationEmail(reservation: Reservation) {
 
 /** Tell a waitlisted party a table is being held for them, with the deadline and their private link. */
 export async function sendOfferEmail(reservation: Reservation) {
-  if (localMode() || !process.env.RESEND_API_KEY || !process.env.OPENRES_EMAIL_FROM || !reservation.email || !reservation.offer) return false;
+  if (suppressOutboundIntegrations() || !process.env.RESEND_API_KEY || !process.env.OPENRES_EMAIL_FROM || !reservation.email || !reservation.offer) return false;
   try {
     const base = new URL(process.env.OPENRES_BASE_URL || '');
     if (base.protocol !== 'https:' && process.env.NODE_ENV === 'production') return false;

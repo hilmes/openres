@@ -36,11 +36,18 @@ export function SupporterPanel({ filter, onFilter }: { filter: string | null; on
   const paths = usePaths();
   const [teams, setTeams] = useState<Team[]>([]);
   const [error, setError] = useState("");
+  const [syncEnabled, setSyncEnabled] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncStatus, setSyncStatus] = useState("");
+  const [syncError, setSyncError] = useState("");
   useEffect(() => {
     const abort = new AbortController();
-    api<{ teams: Team[] }>(`${paths.api}/supporters`, { signal: abort.signal })
+    api<{ teams: Team[]; syncEnabled?: boolean }>(`${paths.api}/supporters`, { signal: abort.signal })
       .then((data) => {
-        if (!abort.signal.aborted) setTeams(data.teams);
+        if (!abort.signal.aborted) {
+          setTeams(data.teams);
+          setSyncEnabled(data.syncEnabled === true);
+        }
       })
       .catch((e) => {
         if (!abort.signal.aborted) setError(e.message);
@@ -48,11 +55,31 @@ export function SupporterPanel({ filter, onFilter }: { filter: string | null; on
     return () => abort.abort();
   }, [paths.api]);
   if (error) return <p role="alert" className={styles.empty}>The supporter list is unavailable right now.</p>;
-  if (!teams.length) return null;
+  if (!teams.length && !syncEnabled) return null;
+  async function sync() {
+    setSyncing(true);
+    setSyncStatus("");
+    setSyncError("");
+    try {
+      const { count } = await api<{ count: number }>(`${paths.api}/supporters`, { method: "POST", body: "{}" });
+      setSyncStatus(`Email audience synced. ${count} team memberships.`);
+    } catch (error) {
+      setSyncError((error as Error).message);
+    } finally {
+      setSyncing(false);
+    }
+  }
   return (
     <section className={styles.supporterPanel} aria-label="Supporters">
       <h2>Supporters</h2>
       <p>Guests who chose a team when booking. Each download lists only the guests who asked to be emailed about that team.</p>
+      {syncEnabled && (
+        <button type="button" className={styles.secondaryButton} disabled={syncing} onClick={sync}>
+          {syncing ? "Syncing…" : "Sync email audience"}
+        </button>
+      )}
+      {syncStatus && <p role="status">{syncStatus}</p>}
+      {syncError && <p role="alert">{syncError}</p>}
       <ul>
         {teams.map((t) => (
           <li key={t.team}>

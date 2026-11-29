@@ -1,6 +1,8 @@
-import { handle, json, staffAccess } from "@/lib/openres/http";
+import { z } from "zod";
+import { supporterSyncEnabled, syncSupporterAudience } from "@/lib/openres/supporter-audience";
+import { body, handle, json, staffAccess } from "@/lib/openres/http";
 import { supporterContacts, supporterTeams } from "@/lib/openres/service";
-import { readReservations, recordAccessAudit } from "@/lib/openres/store";
+import { readSupporterRecords, recordAccessAudit } from "@/lib/openres/store";
 /**
  * Manager only. Without a team: how many guests are with each team, and how many asked to hear
  * about it. With one: the guests who asked, as JSON or (format=csv) a file for the venue's
@@ -12,8 +14,8 @@ export async function GET(request: Request) {
     if (access instanceof Response) return access;
     const params = new URL(request.url).searchParams;
     const team = (params.get("team") || "").trim().slice(0, 120);
-    const records = await readReservations();
-    if (!team) return json({ teams: supporterTeams(records) });
+    const records = await readSupporterRecords();
+    if (!team) return json({ teams: supporterTeams(records), ...(supporterSyncEnabled() ? { syncEnabled: true } : {}) });
     const contacts = supporterContacts(records).filter((c) => c.team === team);
     await recordAccessAudit(access.actor, "supporter_list_export", `records=${contacts.length}`);
     if (params.get("format") !== "csv") return json({ team, contacts });
@@ -37,5 +39,18 @@ export async function GET(request: Request) {
         "X-Content-Type-Options": "nosniff",
       },
     });
+  });
+}
+
+export async function POST(request: Request) {
+  return handle(async () => {
+    const access = await staffAccess(request, true);
+    if (access instanceof Response) return access;
+    z.strictObject({}).parse(await body(request));
+    const result = await syncSupporterAudience(access.actor);
+    if (result.status === "disabled") return json({ error: "Supporter sync is disabled." }, 409);
+    if (result.status === "busy") return json({ error: "Supporter sync is already running." }, 409);
+    if (result.status === "failed") return json({ error: "Supporter sync failed. Try again." }, 503);
+    return json(result);
   });
 }

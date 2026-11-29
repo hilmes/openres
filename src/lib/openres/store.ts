@@ -13,15 +13,15 @@ import {
   type Settings,
   type VisitSummary,
 } from "./model";
+import { localMode, publicDemoHour, publicDemoMode } from "./demo-mode";
 import { visitorContact } from "./visitors";
 
-export function localMode() {
-  return (
-    process.env.OPENRES_DEMO === "1" &&
-    process.env.NODE_ENV !== "production" &&
-    !process.env.VERCEL
-  );
+export { localMode } from "./demo-mode";
+
+function usesSqlite() {
+  return localMode() || publicDemoMode();
 }
+
 type Connection = {
   query: (
     query: string,
@@ -32,31 +32,36 @@ type Connection = {
 let localDb: Database.Database | undefined;
 let pool: Pool | undefined;
 let localQueue: Promise<void> = Promise.resolve();
-function getLocalDb() {
-  if (localDb) return localDb;
-  const file =
-    process.env.OPENRES_SQLITE_PATH ||
-    join(process.cwd(), ".openres", "preview.sqlite");
-  mkdirSync(dirname(file), { recursive: true });
-  localDb = new Database(file);
-  localDb.function("openres_phone_digits", { deterministic: true }, (phone: unknown) => String(phone || "").replace(/\D/g, ""));
-  localDb.pragma("journal_mode = WAL");
-  localDb.pragma("busy_timeout = 5000");
-  localDb.exec(
+type PublicDemoStore = {
+  queue: Promise<void>;
+  hour?: number;
+  db?: Database.Database;
+};
+
+declare global {
+  var openresPublicDemoStore: PublicDemoStore | undefined;
+}
+
+function openSqlite(file: string, seed: boolean, publicDemo = false) {
+  const db = new Database(file);
+  db.function("openres_phone_digits", { deterministic: true }, (phone: unknown) => String(phone || "").replace(/\D/g, ""));
+  db.pragma("journal_mode = WAL");
+  db.pragma("busy_timeout = 5000");
+  db.exec(
     "CREATE TABLE IF NOT EXISTS openres_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires BIGINT NOT NULL); CREATE TABLE IF NOT EXISTS openres_access_audit (id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS openres_settings (id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS openres_reservations (id TEXT PRIMARY KEY, service_date TEXT NOT NULL, email TEXT NOT NULL, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS openres_limits (key TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires BIGINT NOT NULL);",
   );
   if (
-    !localDb.prepare("SELECT id FROM openres_settings WHERE id = 1").get()
+    !db.prepare("SELECT id FROM openres_settings WHERE id = 1").get()
   ) {
     const settings = {
       ...DEFAULT_SETTINGS,
       enabled: true,
       hours: DEFAULT_SETTINGS.hours.map((h) => ({ ...h, closed: false })),
     };
-    localDb
+    db
       .prepare("INSERT INTO openres_settings VALUES (1, ?)")
       .run(JSON.stringify(settings));
-    if (process.env.OPENRES_SEED !== "0") {
+    if (seed) {
       const date = venueNow().date;
       const names = [
         "Alex Rivera",
@@ -86,10 +91,10 @@ function getLocalDb() {
           tableId: status === "waitlisted" ? null : TABLES[i % TABLES.length].id,
           duration: 90,
           name,
-          email: `preview${i}@example.com`,
+          email: publicDemo ? `sample${i}@example.invalid` : `preview${i}@example.com`,
           phone: "",
           notes: i === 1 ? "Celebrating a birthday." : "",
-          staffNotes: "Sample guest for the local preview.",
+          staffNotes: publicDemo ? "Sample guest for the public demo." : "Sample guest for the local preview.",
           occasion: i === 1 ? "Birthday" : "",
           status,
           source: i === 4 ? "walk_in" : "online",
@@ -99,34 +104,64 @@ function getLocalDb() {
           history: [],
           match: { kind: "none" },
         };
-        localDb!
+        db
           .prepare("INSERT INTO openres_reservations VALUES (?, ?, ?, ?)")
           .run(record.id, date, record.email, JSON.stringify(record));
       });
     }
   }
-  return localDb;
+  return db;
 }
+function sqliteConnection(db: Database.Database, release = () => {}): Connection {
+  return {
+    query: async (query, params = []) => {
+      const bound: unknown[] = [];
+      const statement = db.prepare(
+        query.replace(/\$(\d+)/g, (_, n) => {
+          bound.push(params[Number(n) - 1]);
+          return "?";
+        }),
+      );
+      return {
+        rows: statement.reader
+          ? (statement.all(...bound) as Record<string, unknown>[])
+          : (statement.run(...bound), []),
+      };
+    },
+    release,
+  };
+}
+
+async function connectPublicDemo(): Promise<Connection> {
+  const store = globalThis.openresPublicDemoStore ??= { queue: Promise.resolve() };
+  const previous = store.queue;
+  let release!: () => void;
+  store.queue = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
+  try {
+    const hour = publicDemoHour();
+    if (!store.db || store.hour !== hour) {
+      const db = openSqlite(":memory:", true, true);
+      store.db?.close();
+      store.db = db;
+      store.hour = hour;
+    }
+    return sqliteConnection(store.db, release);
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
 async function connect(): Promise<Connection> {
+  if (publicDemoMode()) return connectPublicDemo();
   if (localMode()) {
-    const db = getLocalDb();
-    return {
-      query: async (query, params = []) => {
-        const bound: unknown[] = [];
-        const statement = db.prepare(
-          query.replace(/\$(\d+)/g, (_, n) => {
-            bound.push(params[Number(n) - 1]);
-            return "?";
-          }),
-        );
-        return {
-          rows: statement.reader
-            ? (statement.all(...bound) as Record<string, unknown>[])
-            : (statement.run(...bound), []),
-        };
-      },
-      release() {},
-    };
+    if (!localDb) {
+      const file = process.env.OPENRES_SQLITE_PATH || join(process.cwd(), ".openres", "preview.sqlite");
+      mkdirSync(dirname(file), { recursive: true });
+      localDb = openSqlite(file, process.env.OPENRES_SEED !== "0");
+    }
+    return sqliteConnection(localDb);
   }
   if (!process.env.DATABASE_URL)
     throw new BookingError(
@@ -172,6 +207,34 @@ export async function readReservations(date?: string): Promise<Reservation[]> {
     connection.release();
   }
 }
+export async function readSupporterRecords() {
+  const connection = await connect();
+  try {
+    const match = usesSqlite() ? "json_extract(payload, '$.match.side')" : "payload->'match'->>'side'";
+    const { rows } = await connection.query(
+      `SELECT payload FROM openres_reservations WHERE ${match} IN ('home', 'away')`,
+    );
+    return rows.map(decode<Reservation>);
+  } finally {
+    connection.release();
+  }
+}
+export async function readUpcomingSmsReservations(date: string) {
+  const connection = await connect();
+  try {
+    const status = usesSqlite() ? "json_extract(payload, '$.status')" : "payload->>'status'";
+    const consent = usesSqlite() ? "json_extract(payload, '$.smsConsent')" : "payload->'smsConsent'";
+    const reminder = usesSqlite() ? "json_extract(payload, '$.smsConsent.reminder')" : "payload->'smsConsent'->>'reminder'";
+    const { rows } = await connection.query(
+      `SELECT id FROM openres_reservations WHERE service_date >= $1 AND ${status} = 'confirmed' AND ${consent} IS NOT NULL AND ${reminder} IS NULL ORDER BY service_date`,
+      [date],
+    );
+    return rows.map((row) => row.id as string);
+  } finally {
+    connection.release();
+  }
+}
+
 /** Count retained completed visits without exposing historical contacts or notes. */
 export async function readVisitSummaries(records: Reservation[]): Promise<Record<string, VisitSummary>> {
   const result: Record<string, VisitSummary> = {};
@@ -183,9 +246,9 @@ export async function readVisitSummaries(records: Reservation[]): Promise<Record
   if (!targets.length) return result;
   const connection = await connect();
   try {
-    const status = localMode() ? "json_extract(h.payload, '$.status')" : "h.payload->>'status'";
-    const time = localMode() ? "json_extract(h.payload, '$.time')" : "h.payload->>'time'";
-    const phone = localMode()
+    const status = usesSqlite() ? "json_extract(h.payload, '$.status')" : "h.payload->>'status'";
+    const time = usesSqlite() ? "json_extract(h.payload, '$.time')" : "h.payload->>'time'";
+    const phone = usesSqlite()
       ? "openres_phone_digits(json_extract(h.payload, '$.phone'))"
       : "regexp_replace(COALESCE(h.payload->>'phone', ''), '[^0-9]', '', 'g')";
     // Email and phone guests are looked up separately. One join with "email OR phone" cannot use
@@ -228,7 +291,7 @@ export async function readAvailabilityInventory(date: string) {
   const connection = await connect();
   try {
     const { rows: configRows } = await connection.query('SELECT payload FROM openres_settings WHERE id = 1');
-    const status = localMode() ? "json_extract(payload, '$.status')" : "payload->>'status'";
+    const status = usesSqlite() ? "json_extract(payload, '$.status')" : "payload->>'status'";
     const { rows } = await connection.query(
       `SELECT payload FROM openres_reservations WHERE (service_date = $1 AND ${status} IN ('confirmed', 'arrived', 'seated', 'waitlisted')) OR ${status} = 'seated'`,
       [date],
@@ -260,12 +323,16 @@ export async function withInventory<T>(
   date: string,
   id: string,
   mutate: (inventory: Inventory) => T,
+  includeRelatedEmail = false,
 ): Promise<T> {
-  const seated = localMode()
+  const seated = usesSqlite()
     ? "json_extract(payload, '$.status') = 'seated'"
     : "payload->>'status' = 'seated'";
+  const sameEmail = includeRelatedEmail
+    ? "OR (email <> '' AND lower(trim(email)) = (SELECT lower(trim(email)) FROM openres_reservations WHERE id = $2))"
+    : "";
   return transact(
-    `SELECT payload FROM openres_reservations WHERE service_date = $1 OR service_date = (SELECT service_date FROM openres_reservations WHERE id = $2) OR ${seated}`,
+    `SELECT payload FROM openres_reservations WHERE service_date = $1 OR service_date = (SELECT service_date FROM openres_reservations WHERE id = $2) OR ${seated} ${sameEmail}`,
     [date, id],
     mutate,
   );
@@ -280,17 +347,24 @@ export async function withGuestRecords<T>(
   selection: GuestRecordSelection,
   mutate: (inventory: Inventory) => T,
 ): Promise<T> {
-  const field = (name: string) => localMode() ? `json_extract(payload, '$.${name}')` : `payload->>'${name}'`;
+  const field = (name: string) => usesSqlite() ? `json_extract(payload, '$.${name}')` : `payload->>'${name}'`;
   const kept = `${field("anonymizedAt")} IS NULL`;
   if (selection.kind === "expired")
     return transact(
-      `SELECT payload FROM openres_reservations WHERE service_date < $1 AND ${field("status")} IN ('completed', 'cancelled', 'no_show') AND ${kept} ORDER BY service_date LIMIT ${Math.max(1, Math.min(1000, Math.floor(selection.limit)))}`,
+      `WITH expiring AS (
+        SELECT id, lower(trim(email)) AS contact FROM openres_reservations
+        WHERE service_date < $1 AND ${field("status")} IN ('completed', 'cancelled', 'no_show') AND ${kept}
+        ORDER BY service_date, id LIMIT ${Math.max(1, Math.min(1000, Math.floor(selection.limit)))}
+      ) SELECT payload FROM openres_reservations
+        WHERE id IN (SELECT id FROM expiring)
+           OR (${field("teamUpdates")} IS NOT NULL AND lower(trim(email)) IN (SELECT contact FROM expiring WHERE contact <> ''))
+        ORDER BY service_date, id`,
       [selection.before],
       mutate,
     );
   if (selection.kind === "id")
     return transact("SELECT payload FROM openres_reservations WHERE id = $1", [selection.id], mutate);
-  const phone = localMode()
+  const phone = usesSqlite()
     ? "openres_phone_digits(json_extract(payload, '$.phone'))"
     : "regexp_replace(COALESCE(payload->>'phone', ''), '[^0-9]', '', 'g')";
   return transact(
@@ -329,8 +403,8 @@ async function transact<T>(
   let connection: Connection | undefined;
   try {
     connection = await connect();
-    await connection.query(localMode() ? "BEGIN IMMEDIATE" : "BEGIN");
-    if (!localMode())
+    await connection.query(usesSqlite() ? "BEGIN IMMEDIATE" : "BEGIN");
+    if (!usesSqlite())
       await connection.query("SELECT pg_advisory_xact_lock(73632901)");
     const configRows = (
       await connection.query(
@@ -382,6 +456,22 @@ async function transact<T>(
   } finally {
     connection?.release();
     unlock?.();
+  }
+}
+
+/** Serialize audience syncs across processes without taking the inventory lock. */
+export async function withSupporterSyncLock<T>(run: () => Promise<T>): Promise<T | null> {
+  const connection = await connect();
+  try {
+    await connection.query("BEGIN");
+    const { rows } = await connection.query("SELECT pg_try_advisory_xact_lock(73632902) AS locked");
+    return rows[0]?.locked === true ? await run() : null;
+  } finally {
+    try {
+      await connection.query("ROLLBACK");
+    } finally {
+      connection.release();
+    }
   }
 }
 

@@ -11,6 +11,7 @@ import {
 } from "@/lib/openres/model";
 import { api, ErrorMessage } from "./shared";
 import { usePaths } from "./paths";
+import { usePublicDemo } from "./PublicDemo";
 import styles from "./openres.module.css";
 export function SettingsPanel({
   initial,
@@ -20,6 +21,7 @@ export function SettingsPanel({
   onSaved: () => void;
 }) {
   const paths = usePaths();
+  const publicDemo = usePublicDemo();
   const [settings, setSettings] = useState(() => structuredClone(initial));
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -236,76 +238,78 @@ export function SettingsPanel({
           ))}
         </div>
       </section>
-      <section>
-        <h3>Deposits</h3>
-        <label className={styles.checkLabel}>
-          <input type="checkbox" checked={deposit.enabled} onChange={(e) => change({ deposit: { ...deposit, enabled: e.target.checked } })} />{" "}
-          Take a deposit for online reservations
-        </label>
-        <div className={styles.formGrid}>
-          <label>
-            Per guest ($)
-            <input type="number" min={1} max={500} step={1} disabled={!deposit.enabled} value={deposit.perGuest / 100}
-              onChange={(e) => change({ deposit: { ...deposit, perGuest: Math.round(Number(e.target.value) * 100) } })} required />
-          </label>
-          <label>
-            Smallest party that pays
-            <input type="number" min={1} max={ONLINE_PARTY_LIMIT} disabled={!deposit.enabled} value={deposit.minParty}
-              onChange={(e) => change({ deposit: { ...deposit, minParty: Number(e.target.value) } })} required />
-          </label>
-          <label>
-            Refund if cancelled this many hours ahead
-            <input type="number" min={0} max={168} disabled={!deposit.enabled} value={deposit.refundHours}
-              onChange={(e) => change({ deposit: { ...deposit, refundHours: Number(e.target.value) } })} required />
-          </label>
-          <label>
-            Minutes to pay
-            <input type="number" min={5} max={60} disabled={!deposit.enabled} value={deposit.payMinutes}
-              onChange={(e) => change({ deposit: { ...deposit, payMinutes: Number(e.target.value) } })} required />
-          </label>
-        </div>
-        {venue.features.fixtures && (
+      {!publicDemo && <>
+        <section>
+          <h3>Deposits</h3>
           <label className={styles.checkLabel}>
-            <input type="checkbox" disabled={!deposit.enabled} checked={deposit.fixturesOnly} onChange={(e) => change({ deposit: { ...deposit, fixturesOnly: e.target.checked } })} />{" "}
-            Only for reservations that pick a match
+            <input type="checkbox" checked={deposit.enabled} onChange={(e) => change({ deposit: { ...deposit, enabled: e.target.checked } })} />{" "}
+            Take a deposit for direct online reservations
           </label>
-        )}
-        <p className={styles.finePrint}>
-          The guest pays by card before the reservation is confirmed, and the amount comes off their bill.
-          A guest who cancels in time is refunded automatically; later cancellations and no-shows keep the
-          deposit, and a manager can still refund it. Cancelling from the desk always refunds. Reservations
-          entered by staff and waitlist requests take no deposit. Changes apply to new reservations only.
-        </p>
-      </section>
-      <section>
-        <h3>Waitlist</h3>
-        <label className={styles.checkLabel}>
-          <input
-            type="checkbox"
-            checked={!!settings.waitlistOffers}
-            onChange={(e) => change({ waitlistOffers: e.target.checked })}
-          />{" "}
-          Offer a freed table to the next waitlisted party by email
-        </label>
-        <label>
-          Minutes to confirm
-          <input
-            type="number"
-            min={5}
-            max={120}
-            value={settings.offerMinutes ?? 15}
-            disabled={!settings.waitlistOffers}
-            onChange={(e) => change({ offerMinutes: Number(e.target.value) })}
-            required
-          />
-        </label>
-        <p className={styles.finePrint}>
-          When a table frees up, it is held for the first waitlisted party it fits and they are
-          emailed a link to confirm. Guests cannot book a held table online; staff still can.
-          An offer that is not confirmed in time passes to the next party. Needs email delivery
-          to be configured.
-        </p>
-      </section>
+          <div className={styles.formGrid}>
+            <label>
+              Per guest ($)
+              <input type="number" min={1} max={500} step={1} disabled={!deposit.enabled} value={deposit.perGuest / 100}
+                onChange={(e) => change({ deposit: { ...deposit, perGuest: Math.round(Number(e.target.value) * 100) } })} required />
+            </label>
+            <label>
+              Smallest party that pays
+              <input type="number" min={1} max={ONLINE_PARTY_LIMIT} disabled={!deposit.enabled} value={deposit.minParty}
+                onChange={(e) => change({ deposit: { ...deposit, minParty: Number(e.target.value) } })} required />
+            </label>
+            <label>
+              Refund if cancelled this many hours ahead
+              <input type="number" min={0} max={168} disabled={!deposit.enabled} value={deposit.refundHours}
+                onChange={(e) => change({ deposit: { ...deposit, refundHours: Number(e.target.value) } })} required />
+            </label>
+            <label>
+              Minutes to pay
+              <input type="number" min={5} max={60} disabled={!deposit.enabled} value={deposit.payMinutes}
+                onChange={(e) => change({ deposit: { ...deposit, payMinutes: Number(e.target.value) } })} required />
+            </label>
+          </div>
+          {venue.features.fixtures && (
+            <label className={styles.checkLabel}>
+              <input type="checkbox" disabled={!deposit.enabled} checked={deposit.fixturesOnly} onChange={(e) => change({ deposit: { ...deposit, fixturesOnly: e.target.checked } })} />{" "}
+              Only for reservations that pick a match
+            </label>
+          )}
+          <p className={styles.finePrint}>
+            The guest pays by card before the reservation is confirmed, and the amount comes off their bill.
+            A guest who cancels in time is refunded automatically; later cancellations and no-shows keep the
+            deposit, and a manager can still refund it. Cancelling from the desk always refunds. Reservations
+            entered by staff and tables confirmed from the waitlist are deposit-free.
+          </p>
+        </section>
+        <section>
+          <h3>Waitlist</h3>
+          <label className={styles.checkLabel}>
+            <input
+              type="checkbox"
+              checked={!!settings.waitlistOffers}
+              onChange={(e) => change({ waitlistOffers: e.target.checked })}
+            />{" "}
+            Offer a freed table to the next waitlisted party by email
+          </label>
+          <label>
+            Minutes to confirm
+            <input
+              type="number"
+              min={5}
+              max={120}
+              value={settings.offerMinutes ?? 15}
+              disabled={!settings.waitlistOffers}
+              onChange={(e) => change({ offerMinutes: Number(e.target.value) })}
+              required
+            />
+          </label>
+          <p className={styles.finePrint}>
+            When a table frees up, it is held for the first waitlisted party it fits and they are
+            emailed a link to confirm. Guests cannot book a held table online; staff still can.
+            An offer that is not confirmed in time passes to the next party. Needs email delivery
+            to be configured.
+          </p>
+        </section>
+      </>}
       <section>
         <h3>Guest details</h3>
         <label>

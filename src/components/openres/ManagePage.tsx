@@ -11,14 +11,19 @@ import {
   matchRequestValue,
   ONLINE_PARTY_LIMIT,
   STATUS_LABEL,
+  supportedTeam,
   timeLabel,
   venueNow,
   type GuestReservation,
 } from "@/lib/openres/model";
 import { api, Brand, downloadCalendar, ErrorMessage, Modal } from "./shared";
 import { usePaths } from "./paths";
+import { usePublicDemo } from "./PublicDemo";
 import { PaymentSlot } from "./payment";
 import styles from "./openres.module.css";
+
+type DepositForm = { clientSecret: string; amount: number; currency: string; expiresAt?: string };
+type ReservationView = { reservation: GuestReservation; depositPayable?: boolean };
 
 function paidNotice(emailed: boolean) {
   return emailed
@@ -27,6 +32,7 @@ function paidNotice(emailed: boolean) {
 }
 export function ManagePage() {
   const paths = usePaths();
+  const publicDemo = usePublicDemo();
   const [key, setKey] = useState({ id: "", token: "" });
   const [reservation, setReservation] = useState<GuestReservation | null>(null);
   const [error, setError] = useState("");
@@ -36,7 +42,8 @@ export function ManagePage() {
   const [dialog, setDialog] = useState<"edit" | "cancel" | null>(null);
   // The server says whether an unpaid deposit can still be paid here; the card form, once it is.
   const [payable, setPayable] = useState(false);
-  const [paying, setPaying] = useState<{ clientSecret: string; amount: number; currency: string; expiresAt?: string } | null>(null);
+  const [paying, setPaying] = useState<DepositForm | null>(null);
+  const [editTeam, setEditTeam] = useState<string | undefined>();
   const [loadedAt] = useState(() => Date.now());
   useEffect(() => {
     const [id, token] = window.location.hash.slice(1).split(".");
@@ -50,7 +57,7 @@ export function ManagePage() {
     }
     setKey({ id, token });
     const controller = new AbortController();
-    api<{ reservation: GuestReservation; depositPayable?: boolean }>(
+    api<ReservationView>(
       `${paths.api}/reservations/${id}`,
       {
         headers: { Authorization: `Bearer ${token}` },
@@ -69,26 +76,24 @@ export function ManagePage() {
       });
     return () => controller.abort();
   }, [paths.api]);
-  async function update(changes: Record<string, unknown>) {
+  async function update(changes: Record<string, unknown>, successMessage?: string) {
     if (!reservation || busy) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const data = await api<{
-        reservation: GuestReservation;
-        emailed: boolean;
-      }>(`${paths.api}/reservations/${key.id}`, {
+      const data = await api<ReservationView & { emailed: boolean }>(`${paths.api}/reservations/${key.id}`, {
         method: "PATCH",
         headers: { Authorization: `Bearer ${key.token}` },
         body: JSON.stringify({ ...changes, version: reservation.version }),
       });
       setReservation(data.reservation);
+      setPayable(!!data.depositPayable);
       setDialog(null);
       setNotice(
-        data.emailed
+        successMessage ?? (data.emailed
           ? "Your reservation is updated. We’ve emailed the details."
-          : "Your reservation is updated. Email was not sent; keep this link for your records.",
+          : "Your reservation is updated. Email was not sent; keep this link for your records."),
       );
     } catch (e) {
       setError((e as Error).message);
@@ -99,7 +104,7 @@ export function ManagePage() {
   async function refresh() {
     setPaying(null);
     setPayable(false);
-    const fresh = await api<{ reservation: GuestReservation; depositPayable?: boolean }>(`${paths.api}/reservations/${key.id}`, { headers: { Authorization: `Bearer ${key.token}` } }).catch(() => null);
+    const fresh = await api<ReservationView>(`${paths.api}/reservations/${key.id}`, { headers: { Authorization: `Bearer ${key.token}` } }).catch(() => null);
     if (fresh) {
       setReservation(fresh.reservation);
       setPayable(!!fresh.depositPayable);
@@ -112,7 +117,7 @@ export function ManagePage() {
     setError("");
     setNotice("");
     try {
-      const data = await api<{ reservation: GuestReservation; emailed: boolean; payment?: NonNullable<typeof paying> }>(`${paths.api}/reservations/${key.id}`, {
+      const data = await api<{ reservation: GuestReservation; emailed: boolean; payment?: DepositForm }>(`${paths.api}/reservations/${key.id}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${key.token}` },
         body: JSON.stringify({ resume: true }),
@@ -173,6 +178,7 @@ export function ManagePage() {
     ? new Date(reservation.offer.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })
     : "";
   const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone }) : "");
+  const refundCutoff = (iso: string) => new Date(iso).toLocaleString(venue.locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: venue.timeZone });
   const depositPending = reservation?.payment?.status === "pending";
   const awaitingDeposit = reservation?.status === "confirmed" && depositPending;
   const payUntil = payable && awaitingDeposit ? clock(reservation.payment?.expiresAt) : "";
@@ -201,7 +207,18 @@ export function ManagePage() {
               {timeLabel(reservation.time)} · {reservation.partySize} guests
             </p>
             {(venue.features.fixtures || reservation.match?.kind !== "none") && <p>{matchLabel(reservation.match)}</p>}
-            {reservation.teamUpdates && <p>We will email you when {reservation.teamUpdates.team} are showing here again. Untick it under Change reservation to stop.</p>}
+            {reservation.teamUpdates && (
+              <p>
+                You asked to hear when {reservation.teamUpdates.team} are showing again.{" "}
+                <button type="button" className={styles.secondaryButton} disabled={busy} onClick={() => update({ teamUpdates: false }, "Team emails stopped.")}>Stop team emails</button>
+              </p>
+            )}
+            {reservation.smsConsent && (
+              <p>
+                You requested texts for this reservation.{" "}
+                <button type="button" className={styles.secondaryButton} disabled={busy} onClick={() => update({ smsConsent: false }, "Reservation texts stopped.")}>Stop reservation texts</button>
+              </p>
+            )}
             <p>{venue.timeZone} · {reservation.duration} minute visit</p>
             <p>
               <MapPin size={16} /> {venue.address}
@@ -224,12 +241,14 @@ export function ManagePage() {
               <p>
                 {moneyLabel(reservation.payment.amount, reservation.payment.currency)} deposit:{" "}
                 {({
-                  pending: payUntil
-                    ? `not paid yet. Your table is held until ${payUntil}; after that it is released.`
-                    : "not completed. This booking is released if it is not paid. Book again to pay.",
+                  pending: reservation.status === "cancelled"
+                    ? "cancellation is pending with the payment provider."
+                    : payUntil
+                      ? `not paid yet. Your table is held until ${payUntil}; after that it is released.`
+                      : "not completed. This booking is released if it is not paid. Book again to pay.",
                   paid: reservation.status === "cancelled"
                     ? "paid. Contact the venue about your refund."
-                    : `paid. It comes off your bill. Refunded if you cancel before ${new Date(reservation.payment.refundableUntil).toLocaleString(venue.locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })}.`,
+                    : `paid. It comes off your bill. Refunded if you cancel before ${refundCutoff(reservation.payment.refundableUntil)}.`,
                   applied: "applied to your bill.",
                   refunded: "refunded.",
                   forfeited: "kept under the cancellation policy.",
@@ -240,7 +259,7 @@ export function ManagePage() {
             {payUntil && (
               <div className={styles.success} role="status">
                 <span>
-                  <strong>Finish paying to keep this table.</strong> You have not been charged.
+                  <strong>Finish paying to keep this table.</strong>
                 </span>
                 <button className={styles.primaryButton} disabled={busy} onClick={() => void resumeDeposit()}>
                   {busy && !paying ? "Opening payment…" : "Pay the deposit"}
@@ -256,10 +275,11 @@ export function ManagePage() {
             <div className={styles.actions}>
               {["confirmed", "waitlisted"].includes(reservation.status) && (
                 <>
-                  <button
+                    <button
                     className={styles.primaryButton}
                     onClick={() => {
                       setError("");
+                      setEditTeam(supportedTeam(reservation.match) ?? undefined);
                       setDialog("edit");
                     }}
                   >
@@ -288,9 +308,11 @@ export function ManagePage() {
             <p className={styles.finePrint}>
               Keep this link private. Anyone with it can manage this
               reservation.
-              <br />
-              Need a hand?{" "}
-              <a href={`mailto:${venue.contactEmail}`}>{venue.contactEmail}</a>
+              {publicDemo ? " Your link expires at the next hourly reset." : <>
+                <br />
+                Need a hand?{" "}
+                <a href={`mailto:${venue.contactEmail}`}>{venue.contactEmail}</a>
+              </>}
             </p>
           </div>
         )}
@@ -307,6 +329,7 @@ export function ManagePage() {
                 <strong>{moneyLabel(paying.amount, paying.currency)} deposit</strong>
                 <span>{dateLabel(reservation.date)} · {timeLabel(reservation.time)} · {reservation.partySize} guests</span>
                 <small>Your table is held until {clock(paying.expiresAt)}. The deposit comes off your bill.</small>
+                {reservation.payment && <small>Cancel before {refundCutoff(reservation.payment.refundableUntil)} for a refund.</small>}
               </div>
               <ErrorMessage error={error} />
               <PaymentSlot clientSecret={paying.clientSecret} amount={paying.amount} currency={paying.currency} onPaid={() => void depositPaid()} onError={setError}
@@ -399,17 +422,21 @@ export function ManagePage() {
                 </label>}
                 {reservation.match?.kind === "fixture" && <label>
                   Supporting
-                  <select name="side" defaultValue={reservation.match.side || "neutral"}>
+                  <select name="side" defaultValue={reservation.match.side || "neutral"} onChange={(event) => {
+                    const side = event.currentTarget.value;
+                    const match = reservation.match;
+                    setEditTeam(match?.kind === "fixture" && (side === "home" || side === "away") ? match.fixture[side] : undefined);
+                  }}>
                     <option value="home">{reservation.match.fixture.home}</option>
                     <option value="away">{reservation.match.fixture.away}</option>
                     <option value="neutral">Neutral</option>
                   </select>
                 </label>}
-                {reservation.match?.kind === "fixture" && <label className={styles.checkRow}>
-                  <input type="checkbox" name="teamUpdates" defaultChecked={!!reservation.teamUpdates} />
-                  <span>Email me when my team is showing at {venue.name} again. Needs a team chosen above.</span>
+                {editTeam && <label key={editTeam} className={styles.checkRow}>
+                  <input type="checkbox" name="teamUpdates" defaultChecked={reservation.teamUpdates?.team === editTeam} />
+                  <span>Email me when {editTeam} are showing at {venue.name} again.</span>
                 </label>}
-                <label>
+                {!publicDemo && <label>
                   Your notes
                   <textarea
                     name="notes"
@@ -417,7 +444,7 @@ export function ManagePage() {
                     rows={3}
                     defaultValue={reservation.notes}
                   />
-                </label>
+                </label>}
                 <button className={styles.primaryButton} disabled={busy}>
                   {busy ? "Checking your table…" : "Save changes"}
                 </button>

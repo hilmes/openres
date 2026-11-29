@@ -10,7 +10,7 @@ import { advanceWaitlist, createReservation, eraseGuest, purgeExpired, purgeIfDu
 import { availability, DEFAULT_SETTINGS, TABLES } from './model';
 import { currentStaff, signIn, signOut } from './auth';
 import { hashPassword } from './password';
-import { readAvailabilityInventory, readReservation, readVisitSummaries } from './store';
+import { readAvailabilityInventory, readReservation, readSupporterRecords, readUpcomingSmsReservations, readVisitSummaries, withSupporterSyncLock } from './store';
 const url=process.env.OPENRES_TEST_DATABASE_URL;
 describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
   let client:Client;
@@ -74,6 +74,36 @@ describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
     expect(JSON.stringify(result)).not.toContain('@example.com');
   });
 
+  it('selects retained audience records and upcoming texts, and serializes audience replacement', async () => {
+    await updateSettings({ ...DEFAULT_SETTINGS, enabled: true }, 'manager');
+    const date = '2026-11-14';
+    const fixture = { id: 'synthetic', date, time: '18:00', home: 'Home FC', away: 'Away FC', competition: 'Test Cup' };
+    const { reservation } = await createReservation({
+      id: randomUUID(), requestKey: randomUUID(), date, time: '18:00', partySize: 2, name: 'Synthetic Guest',
+      email: 'synthetic@example.com', match: { kind: 'fixture', fixture, side: 'home' }, teamUpdates: true,
+    }, undefined, undefined, now);
+    const secondDate = '2026-11-15';
+    const { reservation: newer } = await createReservation({
+      id: randomUUID(), requestKey: randomUUID(), date: secondDate, time: '18:00', partySize: 2, name: 'Synthetic Guest',
+      email: reservation.email, match: { kind: 'fixture', fixture: { ...fixture, date: secondDate }, side: 'home' }, teamUpdates: true,
+    }, undefined, undefined, new Date(now.getTime() + 60_000));
+    const smsConsent = { at: now.toISOString() };
+    await client.query("UPDATE openres_reservations SET payload = payload || $1::jsonb WHERE id = $2",
+      [JSON.stringify({ smsConsent }), reservation.id]);
+    expect((await readSupporterRecords()).map((item) => item.id).sort()).toEqual([reservation.id, newer.id].sort());
+    await updateReservation(reservation.id, { version: reservation.version, teamUpdates: false }, undefined, now);
+    expect((await readReservation(newer.id))?.teamUpdates).toBeUndefined();
+    expect(await readUpcomingSmsReservations(date)).toEqual([reservation.id]);
+    expect(await readUpcomingSmsReservations('2026-11-15')).toEqual([]);
+
+    await expect(withSupporterSyncLock(async () => {
+      const competing = vi.fn(async () => 2);
+      expect(await withSupporterSyncLock(competing)).toBeNull();
+      expect(competing).not.toHaveBeenCalled();
+      return 1;
+    })).resolves.toBe(1);
+    expect(await withSupporterSyncLock(async () => 3)).toBe(3);
+  });
   it('holds a freed table for one waitlisted party, hides it from guests and confirms it once under concurrency',async()=>{
     await updateSettings({...DEFAULT_SETTINGS,enabled:true,waitlistOffers:true,offerMinutes:15,disabledTables:TABLES.filter(t=>t.id!=='11').map(t=>t.id)},'manager');
     const input=(patch={})=>({id:randomUUID(),requestKey:randomUUID(),date:'2026-11-14',time:'18:00',partySize:2,name:'Synthetic Guest',email:`${randomUUID()}@example.com`,...patch});

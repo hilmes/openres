@@ -13,7 +13,7 @@ npm ci
 npm run demo
 ```
 
-The demo listens on loopback and grants local manager access. The first start seeds six synthetic reservations for the current venue date in `.openres/preview.sqlite`. Later starts reuse that file. Use synthetic names and addresses. Email delivery is disabled in the demo, and the bundled installation has deposits switched off.
+The demo listens on loopback and grants local manager access. The first start seeds six synthetic reservations for the current venue date in `.openres/preview.sqlite`. Later starts reuse that file. Use synthetic names and addresses. The demo disables payment and point-of-sale providers, email, SMS, and supporter sync.
 
 ### Walk a booking from guest to staff
 
@@ -37,15 +37,19 @@ You can run this check while the interactive demo is open. It starts a separate 
 
 Each successful step prints `PASS`. A failed check prints `FAIL` and exits with a nonzero status. The command removes its temporary files when finished.
 
-For the deposit workflow, run the bundled fake provider and guest-form tests. They cover reopening an unpaid hold from its private link, confirmation, expiry and refunds with synthetic payments.
+For the deposit workflow, run the bundled fake provider and guest-form tests. They cover deposit-free waitlist offers, reopening a hold, capture, cancellation, refunds and crediting a fake point-of-sale check. All payment data is synthetic. The command exits nonzero if any assertion fails.
 
 ```sh
-npm test -- src/lib/openres/deposits.test.ts src/components/openres/BookingDeposit.test.tsx src/components/openres/ManagePage.test.tsx
+npm test -- src/lib/openres/deposits.test.ts src/components/openres/BookingDeposit.test.tsx src/components/openres/ManagePage.test.tsx src/components/openres/StaffDesk.test.tsx
 ```
+
+### Run the public demo locally
+
+The public demo runs the bundled example venue in a separate production process. It opens the staff desk, generates sample guests, and resets at the top of every UTC hour. See [Run the public demo](docs/public-demo.md) for startup and verification.
 
 ## Make it your venue
 
-Edit [`src/config/venue.ts`](src/config/venue.ts): venue name/contact details, IANA timezone, public links, seating areas and tables. Table positions are normalized coordinates between 0 and 1. The included floor is an original generic example, not a real venue's drawing. Configuration validation catches duplicate table IDs and invalid zones/areas. Rebuild after configuration changes; review active reservations before changing table IDs or capacities.
+Replace the example export in [`src/config/venue.ts`](src/config/venue.ts) with your venue definition. Copy [`src/config/example-venue.ts`](src/config/example-venue.ts) as a starting point and export the result as `venue`. Set the name, contact details, IANA timezone, public links, seating areas, and tables. Table positions are normalized coordinates between 0 and 1. The included floor is an original generic example, not a real venue's drawing. Configuration validation catches duplicate table IDs and invalid zones/areas. Rebuild after configuration changes; review active reservations before changing table IDs or capacities.
 
 ### Joined tables and large parties
 
@@ -87,10 +91,29 @@ For self-hosting, terminate HTTPS at a trusted reverse proxy. Keep the Node port
 For venues with fixtures switched on. A guest who books a fixture can say which team they are with (or stay neutral), and can tick a box to be emailed when that team is showing again. The box is never ticked for them.
 
 - The side shows on the reservation everywhere staff see it, and the desk counts the guests booked for each side of each fixture.
-- A guest can change their team or stop the emails from their private link. Changing team or match ends the request; staff can stop it for a guest but cannot start it.
+- A guest can change their team from their private link and stop team emails even after the visit. Changing teams ends the prior request. Staff can withdraw consent through the desk API.
 - In the guest book a manager sees how many guests have booked with each team, can filter the book by team, and can download a CSV of the guests who asked to hear about a team (name, email, when they asked, last booking, completed visits). Guests who did not ask are counted, never listed. Each list is recorded in the access audit.
 - A guest is on a team's list if their most recent booking with that team carries the request. Retention and erasure remove them.
-- OpenRes does not send these emails. The CSV is for the venue's own email tool, and the venue is responsible for an unsubscribe link and for its local marketing rules.
+- Install an optional `SupporterAudienceAdapter` in `src/config/supporter-audience.ts` to enable **Sync email audience** in the manager guest book. A sync sends the guest's normalized email and team for each current membership. The adapter updates a dedicated OpenRes audience and removes absent memberships, including when the list is empty. It preserves provider unsubscribe records and leaves campaign sends to the operator.
+- Configure the notification scheduler to apply withdrawals, erasures, and retention to the provider on each successful sync. Managers can also sync on demand. Audit records include the actor, outcome of a failed attempt, and membership count.
+
+## Reservation texts
+
+Install an optional `SmsAdapter` in `src/config/sms.ts` and set `smsReminderHours` there. The bundled value is 24 hours. Keep provider credentials in server environment variables, and configure STOP handling before accepting real guests.
+
+Guests can check an optional box for reservation texts and enter their phone number with the country code. OpenRes sends one confirmation after the booking is confirmed, including after a required deposit is paid. It sends one reminder when the scheduled task first runs within the configured lead time. A late booking may receive its confirmation and reminder in the same window. A guest can stop texts from the private reservation link or reply STOP to the provider. The adapter must honor STOP and reuse the supplied idempotency key on retries.
+
+### Schedule notifications
+
+Set `OPENRES_NOTIFICATION_SECRET` to a separate random secret of at least 32 characters on the application and scheduler. Run this command every minute for SMS reminders, or at the interval you need for supporter audience updates. Set `OPENRES_BASE_URL` to the application's origin in the scheduler environment.
+
+```sh
+curl --fail --silent --show-error --request POST \
+  --header "Authorization: Bearer ${OPENRES_NOTIFICATION_SECRET}" \
+  "${OPENRES_BASE_URL}/api/openres/notifications"
+```
+
+The response contains counts and status. HTTP 503 means the run failed. Check that the scheduler retries. Use a scheduler that reports a nonzero curl exit. The server retries due SMS while the booking is still upcoming. Provider changes already in flight may finish after a withdrawal. Each successful audience sync replaces the prior snapshot.
 
 ## Deposits
 
@@ -100,27 +123,34 @@ With Settings → Deposits switched on, a manager sets the amount per guest, the
 
 - The guest sees the deposit and the refund rule before entering their details, then pays in the provider's form. The table is held meanwhile. The reservation is confirmed, and the confirmation sent, only once the server has asked the provider and found the full amount paid.
 - A guest who closes the card form keeps the table until the time to pay runs out, if the adapter implements `resume`. The booking widget shows that deadline and the private link (no email goes out before payment), and the reservation page opens the provider's form again. Coming back does not extend the time. Without `resume`, the guest books again.
-- An unpaid booking stops holding its table when its time runs out. Before cancelling, OpenRes checks with the provider and confirms a paid booking if its table is still available. If the table went to someone else, OpenRes attempts a full refund. If the provider refuses, the cancelled booking shows the paid deposit and a manager can retry the refund from the desk.
+- An unpaid booking stops holding its table when its time runs out. OpenRes checks the provider and can confirm a paid booking if its table is still available. A capture after the table is released triggers a full refund. The desk shows unconfirmed cancellations and refunds and retries them while the service date is open. Managers can also retry a refund from the reservation detail.
 - A guest who cancels before the cutoff shown when they booked is refunded automatically. Later cancellations and no-shows keep the deposit; a manager can refund it anyway. A cancellation from the desk always refunds. A completed visit marks the deposit as applied to the bill.
-- Reservations entered by staff and waitlist requests take no deposit. A deposit does not change if the party size is edited later.
-- OpenRes does not write to your point of sale. The desk shows the amount to take off the bill.
+- The deposit policy applies to direct online bookings. Staff bookings, waitlist joins, and accepted waitlist offers take no deposit. Later edits to the party size leave the amount unchanged.
+
+Send the stable key from `refund(id, idempotencyKey)` to your provider and resolve only after it confirms the full refund. Make `cancel` safe to retry and resolve only after final cancellation. If your provider distinguishes pending and final states, return `cancelled` and `refunded` from `status` so OpenRes can recover a lost response.
+
+### Credit deposits on a check
+
+By default, staff credit the deposit manually. To send a credit to your point of sale, implement `PointOfSaleAdapter` in `src/config/point-of-sale.ts`. Keep credentials in the environment. Verify that the check belongs to the reservation and use the supplied key to write the credit once. Return `recorded` when the point of sale confirms the credit. Return `not_recorded` only when the key has written no credit and cannot write one later. Throw if the outcome is uncertain.
+
+With the adapter enabled, open a seated or completed reservation on the desk. Select **Record deposit on check** and enter the check reference from the point of sale. If the point of sale rejects the reference and confirms it wrote no credit, correct the reference and submit again. If the result is uncertain, select **Retry check credit** to use the same reference and key. OpenRes blocks refunds while the check credit is pending or recorded.
 
 ## Waitlist offers
 
-Off by default. With Settings → Waitlist switched on, a table freed by a cancellation, no-show, completed visit or move is held for the first waitlisted party it fits, and that party is emailed their private link to confirm within a set time (15 minutes by default). Guests cannot book a held table online; staff still can, and the offer then fails cleanly when the guest tries to confirm. An offer that is not confirmed passes to the next party, and the party that missed it keeps its place behind those who have missed fewer. Lapsed offers are passed on while a staff desk is open; no scheduler is required. This needs email delivery to be configured, and nothing is sent in demo mode.
+Off by default. With Settings → Waitlist switched on, a table freed by a cancellation, no-show, completed visit or move is held for the first waitlisted party it fits, and that party is emailed their private link to confirm within a set time (15 minutes by default). Guests cannot book a held table online. Staff can take it, and acceptance fails if no suitable table remains. The guest confirms from the private link without a deposit. An unaccepted offer passes to the next party, and the party that missed it stays on the waitlist. Lapsed offers are passed on while a staff desk is open; no scheduler is required. This needs email delivery to be configured, and nothing is sent in demo mode.
 
 ## Privacy and provenance
 
-- No analytics, session replay, tracking fonts, enrichment or marketing integrations are included.
-- Phone is optional. Guest history is a manager-only server projection of name, visit date/time, party size and status. Contact details and notes are excluded from that response; there is no separate guest-profile database.
+- No analytics, session replay, tracking fonts, or enrichment are included. Supporter audience sync is optional.
+- Phone is optional unless the guest requests reservation texts. Guest history is a manager-only server projection of name, visit date/time, party size and status. Contact details and notes are excluded from that response; there is no separate guest-profile database.
 - The service desk marks returning guests with prior completed-visit counts and the most recent visit at this venue. Counts use all retained completed bookings before that reservation, not just the guest book’s 5,000-row display. Matching uses normalized email first, or digits-only phone when email is absent on both bookings; it never merges by name. Shared contacts can represent different people, and changed/missing contacts can undercount visits. No extra contact data or guest profile is saved.
-- Staff work with the service book. Only managers can export or browse cross-visit history, and those accesses are audited. Exports exclude email, phone and notes.
+- Staff work with the service book. Only managers can export or browse cross-visit history, and those accesses are audited. Service CSV exports exclude email, phone and notes. A manager can export opted-in email addresses from the supporter list.
 - Private guest links put their capability token in the URL fragment, not a query string. API responses are `no-store`. The shared desk clears when hidden; Lock desk revokes the server-side session.
 - Booking changes carry actor, version, field names and seating state. Floor revisions are hashed. Signed fixture snapshots distinguish the operator's catalog from client-supplied details; this is source evidence, not a screening guarantee or a verified guest identity.
 
 Operational records hold submitted contacts and notes until they are removed. Two controls do that, both manager-only and both audited with counts, never with the details removed:
 
-- **Retention period** (Settings → Guest details, off by default). Once a day, finished visits (completed, cancelled, no-show) older than the period lose the guest's name, email, phone, notes, staff notes and any typed match request. Date, time, party size, table, status and source stay for reporting. Bookings still in progress are never touched. Managers can also run it on demand.
+- **Retention period** (Settings → Guest details, off by default). Once a day, finished visits (completed, cancelled, no-show) older than the period lose the guest's name, email, phone, notes, staff notes, notification consent, and any typed match request. Date, time, party size, table, status and source stay for reporting. Active bookings keep their guest details. Retention clears superseded team consent on older bookings to prevent re-enrollment. Managers can also run it on demand.
 - **Erase one guest** (Guest book → a guest → Erase this guest's details). Removes the same fields from every retained visit sharing that contact, whatever its age. It is refused while the guest has a booking in progress.
 
 Removal cannot be undone. It does not reach database backups, email already delivered by your provider, or infrastructure logs: set a policy for those, and validate it before real guest intake. Application audit records are not an independently immutable ledger. See [SECURITY.md](SECURITY.md) and [docs/architecture.md](docs/architecture.md).
@@ -157,6 +187,6 @@ Custom guest booking integrations must send an independently generated UUID `req
 
 ## Current scope
 
-This is an initial implementation, not full feature parity with a commercial reservation platform. Online bookings support up to the venue's `maxPartySize` (8 by default), at one table or at tables the venue lists as joinable, with service windows that finish within the same venue date. SMS, multi-venue tenancy and passkeys/SSO are not included. No offline guest-data cache is used; booking and table changes require a connection. Physical iPad/browser acceptance testing is required before venue rollout.
+This is an initial implementation, not full feature parity with a commercial reservation platform. Online bookings support up to the venue's `maxPartySize` (8 by default), at one table or at tables the venue lists as joinable, with service windows that finish within the same venue date. Multi-venue tenancy and passkeys/SSO are outside the current scope. No offline guest-data cache is used; booking and table changes require a connection. Physical iPad/browser acceptance testing is required before venue rollout.
 
 MIT licensed. Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
