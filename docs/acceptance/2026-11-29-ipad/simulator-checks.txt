@@ -1,0 +1,52 @@
+OpenRes iPad Simulator acceptance, 2026-11-29
+Revision fc52c687468340124e81a6fec0ea843c0be2e773
+iPad (A16), iPadOS 26.5 (23F77), Mobile Safari 26.5.
+Loopback HTTPS, disposable openres_test PostgreSQL, synthetic guests and manager.
+
+Mobile Safari via Apple WebDriver
+  A guest booked a table for two, used the private link to change to three and
+  refreshed. A signed-in manager saw the edited party and notes, reassigned the
+  reservation from table 13 to 14, refreshed and cancelled. The guest's link
+  showed the cancellation and the edit control disappeared. The staff API
+  independently returned the cancelled party of three, table 14 and the audit
+  entries for the reservation updates and cancellation.
+  Browser interactions used DOM events. See safari-webdriver.txt for individual
+  checkpoints and staff-reassigned.png for the staff view.
+
+  The host added a party of two to the waitlist, seated them at table 12,
+  then moved them to table 13. Safari's floor view showed table 12 free and
+  table 13 occupied by the party.
+
+Native touch via XCUITest in Mobile Safari
+  A native tap on the visible 5:00 PM booking slot opened the guest details
+  form. Full name and Email became accessible after the tap.
+  In a separate native staff run, the seeded reservation remained visible in
+  portrait and landscape. The host typed in the guest search with the native
+  keyboard. After pressing Home, bringing Settings to the foreground and
+  returning to Safari, the privacy curtain hid the guest and staff controls.
+  They stayed hidden through a full 15-second refresh interval. An explicit
+  tap on Open desk restored the signed-in view. Lock desk hid guest details
+  and required a fresh sign-in. Submitting via the native Return key restored
+  the reservation, and it remained visible after rotating back to portrait.
+
+Networking from the iPad Simulator
+  Using the simulator's URLSession over trusted HTTPS, a guest booked a party
+  of 12 on joined tables 15 and 16. The signed-in staff desk returned the same
+  reservation. A competing booking received HTTP 409. Cancelling the first
+  booking released both tables.
+
+iPad mini, iPadOS 18.6, native XCUITest in Mobile Safari
+  On the smaller screen, a native tap on an available 5:00 PM slot opened
+  the guest form. A signed-in host saw the seeded guest in both orientations,
+  entered search text in landscape, switched to Settings and back, and saw
+  the privacy curtain remain in place through the next refresh. Opening the
+  desk restored the session. Locking required sign-in. The host signed back
+  in using the keyboard in portrait and the reservation reappeared.
+  The dedicated landscape reauthentication trial reached sign-in and sent Tab
+  from Username. Safari indicated that Password had focus, but XCTest could
+  not enter the password. That one landscape step remains unverified on the
+  mini. Landscape reauthentication passed on the A16.
+
+Independent verification
+  A second reviewer checked revision fc52c68, the A16 results, and the mini's
+  passing native guest and staff cases. Physical iPad testing is deferred.

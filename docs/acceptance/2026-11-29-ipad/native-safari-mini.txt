@@ -1,0 +1,24 @@
+OpenRes fc52c68, native Safari XCTest on iPad mini (A17 Pro), iPadOS 18.6
+
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariGuestBookingTap]' started.
+OPENRES CHECKPOINT: Native tap on Reserve at 5:00 PM opened the guest details form
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariGuestBookingTap]' passed (6.784 seconds).
+** TEST SUCCEEDED **
+
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariStaffLifecycle]' started.
+OPENRES CHECKPOINT: Safari displays reservation in portrait
+OPENRES CHECKPOINT: Safari displays reservation in landscape
+OPENRES CHECKPOINT: Landscape staff search accepted native keyboard entry
+OPENRES CHECKPOINT: Guest and staff controls absent after Home and Settings, then return to Safari
+OPENRES CHECKPOINT: Guest and staff controls absent after one 15-second refresh interval
+OPENRES CHECKPOINT: Open desk restored authenticated reservation
+OPENRES CHECKPOINT: Guest and staff controls absent after Lock desk
+OPENRES CHECKPOINT: Lock forced staff sign-in
+OPENRES CHECKPOINT: Staff reauthentication restored reservation in portrait
+OPENRES CHECKPOINT: Safari displays reservation in portrait
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariStaffLifecycle]' passed (91.785 seconds).
+** TEST SUCCEEDED **
+
+The initial landscape reauthentication attempt stopped when XCTest could not focus the secure field.
+Reauthentication was verified in portrait. Landscape reauthentication remains unverified.
+The focused landscape retry sent native Tab from Username. Accessibility reported Password as focused, but XCTest refused to dispatch password entry because it detected no keyboard focus. This run did not reach password submission.

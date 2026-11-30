@@ -1,0 +1,20 @@
+OpenRes fc52c68, native Safari XCTest evidence on iPad (A16), iPadOS 26.5
+
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariGuestBookingTap]' started.
+OPENRES CHECKPOINT: Native tap on Reserve at 5:00 PM opened the guest details form
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariGuestBookingTap]' passed (19.387 seconds).
+
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariStaffLifecycle]' started.
+OPENRES CHECKPOINT: Safari displays reservation in portrait
+OPENRES CHECKPOINT: Safari displays reservation in landscape
+OPENRES CHECKPOINT: Landscape staff search accepted native keyboard entry
+OPENRES CHECKPOINT: Guest and staff controls absent after Home and Settings, then return to Safari
+OPENRES CHECKPOINT: Guest and staff controls absent after one 15-second refresh interval
+OPENRES CHECKPOINT: Open desk restored authenticated reservation
+OPENRES CHECKPOINT: Guest and staff controls absent after Lock desk
+OPENRES CHECKPOINT: Lock forced staff sign-in
+OPENRES CHECKPOINT: Staff reauthentication restored reservation
+OPENRES CHECKPOINT: Safari displays reservation in portrait
+Test Case '-[OpenResLifecycleUITests.OpenResLifecycle testSafariStaffLifecycle]' passed (69.939 seconds).
+
+Staff rerun ended with ** TEST SUCCEEDED **.

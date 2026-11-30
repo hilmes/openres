@@ -1,0 +1,17 @@
+OpenRes fc52c687468340124e81a6fec0ea843c0be2e773
+Mobile Safari 26.5 on the iPad (A16) Simulator
+PASS Trusted HTTPS and iPad Safari touch context
+PASS Future date returned bookable times
+PASS Your reservation is confirmed
+PASS Private link shows confirmed party of two
+PASS Guest edit changes party size to three
+PASS Guest edit persists after refresh
+PASS Staff desk is gated before login
+PASS Manager login opens desk
+PASS Staff sees guest party size and notes
+PASS Staff reassigns reservation from T13 to T14
+PASS Reassignment persists after refresh
+PASS Staff completes cancellation
+PASS Staff cancelled list contains the reservation
+PASS Guest link shows cancelled state with edit control removed
+PASS guest-to-staff journey complete
