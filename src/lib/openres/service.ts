@@ -336,6 +336,7 @@ export async function createReservation(
         throw new BookingError(
           "That table was just booked. Please choose another time or join the waitlist.",
           409,
+          actor ? undefined : "slot_unavailable",
         );
       const wantsSms = !actor && input.smsConsent && smsEnabled();
       if (wantsSms && !smsNumber(input.phone))

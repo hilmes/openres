@@ -89,7 +89,9 @@ describe("OpenRes inventory and persistence", () => {
       createReservation(input(), undefined, undefined, now),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+    expect(results.filter((r) => r.status === "rejected")).toEqual([
+      { status: "rejected", reason: expect.objectContaining({ status: 409, code: "slot_unavailable" }) },
+    ]);
     expect(
       db.prepare("SELECT COUNT(*) AS count FROM openres_reservations").get(),
     ).toEqual({ count: 1 });

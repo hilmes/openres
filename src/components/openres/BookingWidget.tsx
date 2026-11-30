@@ -106,6 +106,7 @@ export function BookingWidget({
   const [busy, setBusy] = useState(false);
   const [wantsSms, setWantsSms] = useState(false);
   const [bookingError, setBookingError] = useState("");
+  const [conflict, setConflict] = useState<{ time: string; availability: Availability | null } | null>(null);
   const [notice, setNotice] = useState("");
   const [showAll, setShowAll] = useState(false);
   const requestId = useRef("");
@@ -130,7 +131,9 @@ export function BookingWidget({
       `${paths.api}/availability?date=${date}&partySize=${partySize}&area=${area}`,
       { signal: abort.signal },
     )
-      .then(setData)
+      .then((availability) => {
+        if (!abort.signal.aborted) setData(availability);
+      })
       .catch((e) => {
         if (!abort.signal.aborted) setError(e.message);
       })
@@ -139,16 +142,30 @@ export function BookingWidget({
       });
     return () => abort.abort();
   }, [date, partySize, area, refresh, match, paths.api]);
-  const select = (time: string, waitlist = false) => {
+  const changeBookingIntent = (time: string, waitlist: boolean) => {
     requestId.current = crypto.randomUUID();
     requestKey.current = crypto.randomUUID();
     setBookingError("");
-    setWantsSms(false);
     setSelection({ time, waitlist });
   };
+  const select = (time: string, waitlist = false) => {
+    setConflict(null);
+    setWantsSms(false);
+    changeBookingIntent(time, waitlist);
+  };
+  const refreshAvailability = () => {
+    setLoading(true);
+    setError("");
+    setRefresh((v) => v + 1);
+  };
+  const alternatives = conflict && !loading && !error && data?.enabled
+    ? data.slots.filter((slot) => slot.time !== conflict.time)
+    : [];
+  const needsAlternate = Boolean(conflict && !selection?.waitlist &&
+    !alternatives.some((slot) => slot.time === selection?.time));
   const book = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selection || busy) return;
+    if (!selection || busy || needsAlternate) return;
     setBookingError("");
     const form = new FormData(event.currentTarget);
     if (wantsSms && !smsNumber(String(form.get("phone") || "").trim())) {
@@ -156,6 +173,8 @@ export function BookingWidget({
       return;
     }
     setBusy(true);
+    // A lost response can still mean the booking succeeded. Retry this choice with its original key.
+    setConflict(null);
     try {
       const result = await api<Receipt & Partial<PaymentStep>>(`${paths.api}/reservations`, {
         method: "POST",
@@ -188,7 +207,12 @@ export function BookingWidget({
       setReceipt(result);
       onBooked?.(result.reservation);
     } catch (e) {
-      setBookingError((e as Error).message);
+      const failure = e as Error & { status?: number; code?: string };
+      setBookingError(failure.message);
+      if (failure.status === 409 && failure.code === "slot_unavailable") {
+        setConflict({ time: selection.time, availability: data });
+        refreshAvailability();
+      }
     } finally {
       setBusy(false);
     }
@@ -216,7 +240,10 @@ export function BookingWidget({
       setBusy(false);
     }
   };
-  const due = match && !selection?.waitlist && data?.deposit ? depositDue({ partySize, match }, { deposit: data.deposit }) : 0;
+  const formAvailability = data ?? conflict?.availability;
+  const due = match && !selection?.waitlist && formAvailability?.deposit
+    ? depositDue({ partySize, match }, { deposit: formAvailability.deposit })
+    : 0;
   const copyLink = useCallback(async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -469,12 +496,12 @@ export function BookingWidget({
               <small>
                 {selection.waitlist
                   ? "A waitlist request is not a confirmed reservation."
-                  : `${data?.duration || 90} minute visit · ${venue.timeZone}`}
+                  : `${formAvailability?.duration || 90} minute visit · ${venue.timeZone}`}
               </small>
-              {due > 0 && data?.deposit && (
+              {due > 0 && formAvailability?.deposit && (
                 <small>
-                  <strong>{moneyLabel(due, data.deposit.currency)} deposit today</strong> ({moneyLabel(data.deposit.perGuest, data.deposit.currency)} per guest). It comes off your bill.{" "}
-                  {data.deposit.refundHours > 0 ? `Refunded if you cancel at least ${data.deposit.refundHours} hours before.` : "Refunded if you cancel before your visit."}
+                  <strong>{moneyLabel(due, formAvailability.deposit.currency)} deposit today</strong> ({moneyLabel(formAvailability.deposit.perGuest, formAvailability.deposit.currency)} per guest). It comes off your bill.{" "}
+                  {formAvailability.deposit.refundHours > 0 ? `Refunded if you cancel at least ${formAvailability.deposit.refundHours} hours before.` : "Refunded if you cancel before your visit."}
                 </small>
               )}
             </div>
@@ -485,9 +512,8 @@ export function BookingWidget({
                   type="time"
                   step={900}
                   value={selection.time}
-                  onChange={(e) =>
-                    setSelection({ ...selection, time: e.target.value })
-                  }
+                  disabled={busy}
+                  onChange={(e) => setSelection({ ...selection, time: e.target.value })}
                   required
                 />
               </label>
@@ -529,7 +555,7 @@ export function BookingWidget({
                   />
                 </label>
               </div>
-              {data?.smsEnabled && (
+              {(formAvailability?.smsEnabled || wantsSms) && (
                 <label className={styles.checkRow}>
                   <input type="checkbox" checked={wantsSms} onChange={(event) => setWantsSms(event.currentTarget.checked)} />
                   <span>Text me a confirmation and reminder for this reservation from {venue.name}. Optional. Message and data rates may apply. Reply STOP to opt out.</span>
@@ -557,12 +583,55 @@ export function BookingWidget({
               <input name="website" tabIndex={-1} autoComplete="off" />
             </label>
             <ErrorMessage error={bookingError} />
+            {conflict && !selection.waitlist && (
+              <>
+                {loading && <p role="status">Checking for other times…</p>}
+                {error && (
+                  <>
+                    <ErrorMessage error={error} />
+                    <button type="button" className={styles.secondaryButton} onClick={refreshAvailability}>
+                      Try again
+                    </button>
+                  </>
+                )}
+                {alternatives.length > 0 && (
+                  <label>
+                    Choose another time
+                    <select
+                      required
+                      disabled={busy}
+                      value={needsAlternate ? "" : selection.time}
+                      onChange={(event) => changeBookingIntent(event.target.value, false)}
+                    >
+                      <option value="" disabled>Select a time</option>
+                      {alternatives.map((slot) => (
+                        <option key={slot.time} value={slot.time}>{timeLabel(slot.time)}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {!loading && !error && alternatives.length === 0 && (
+                  data?.enabled ? (
+                    <>
+                      <p role="status">No other times are available.</p>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => changeBookingIntent(conflict.time, true)}
+                      >
+                        Join waitlist
+                      </button>
+                    </>
+                  ) : <p role="status">Online booking is closed.</p>
+                )}
+              </>
+            )}
             <p className={styles.finePrint}>
               {publicDemo
                 ? "This reservation uses a sample guest. The private link expires at the next hourly reset."
                 : `Contact details are used to manage your reservation. ${venue.name} keeps venue-only visit history. You can change or cancel using your private confirmation link.`}
             </p>
-            <button className={styles.primaryButton} disabled={busy}>
+            <button className={styles.primaryButton} disabled={busy || needsAlternate}>
               {busy
                 ? "Saving your spot…"
                 : selection.waitlist

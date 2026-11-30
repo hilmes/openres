@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { BookingWidget } from "./BookingWidget";
 import { addDays, venueNow, type BookingFixture } from "@/lib/openres/model";
 const date = addDays(venueNow().date, 1);
@@ -13,9 +13,21 @@ const fixture: BookingFixture = {
 };
 let submitted: Record<string, unknown> | undefined;
 let smsEnabled: boolean;
+let slotTimes: string[];
+let availabilityError: string;
+let reservationError: { error: string; code?: string } | undefined;
+let requests: Record<string, unknown>[];
+const unavailable = {
+  error: "That table was just booked. Please choose another time or join the waitlist.",
+  code: "slot_unavailable",
+};
 beforeEach(() => {
   submitted = undefined;
   smsEnabled = false;
+  slotTimes = ["18:00"];
+  availabilityError = "";
+  reservationError = undefined;
+  requests = [];
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute("open", "");
   };
@@ -25,28 +37,166 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
-      if (url.includes("availability"))
+      if (url.includes("availability")) {
+        if (availabilityError)
+          return { ok: false, status: 503, json: async () => ({ error: availabilityError }) };
         return {
           ok: true,
           json: async () => ({
-            slots: [{ time: "18:00", areas: ["tables"] }],
+            slots: slotTimes.map((time) => ({ time, areas: ["tables"] })),
             enabled: true,
             advanceDays: 30,
             duration: 90,
             smsEnabled,
           }),
         };
-      submitted = JSON.parse(String(options?.body));
+      }
+      const request: Record<string, unknown> = JSON.parse(String(options?.body));
+      submitted = request;
+      requests.push(request);
+      if (reservationError)
+        return { ok: false, status: 409, json: async () => reservationError };
       return {
         ok: true,
         json: async () => ({
-          reservation: { ...submitted, status: "confirmed", duration: 90 },
+          reservation: { ...request, status: request.waitlist ? "waitlisted" : "confirmed", duration: 90 },
           token: "local-test-token",
           emailed: false,
         }),
       };
     }),
   );
+});
+
+describe("recovering a time just taken by another guest", () => {
+  async function fillForm() {
+    fireEvent.click(await screen.findByRole("button", { name: "Reserve at 6:00 PM" }));
+    fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "Test Guest" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "guest@example.com" } });
+    fireEvent.change(screen.getByLabelText("Seating requests (optional)"), { target: { value: "Please seat us together." } });
+    return screen.getByRole("button", { name: "Confirm reservation" });
+  }
+
+  it("refreshes the same search, preserves guest details and consents, and requires a new time on each conflict", async () => {
+    smsEnabled = true;
+    reservationError = unavailable;
+    render(<BookingWidget initialMatch={{ kind: "fixture", fixture, side: "home" }} initialPartySize={12} />);
+    fireEvent.change(screen.getByLabelText("Seating"), { target: { value: "tables" } });
+    const confirm = await fillForm();
+    const sms = screen.getByRole("checkbox", { name: /Text me a confirmation/ });
+    const updates = screen.getByRole("checkbox", { name: /Email me when Arsenal/ });
+    fireEvent.click(sms);
+    fireEvent.change(screen.getByLabelText("Phone with country code"), { target: { value: "+12125550100" } });
+    fireEvent.click(updates);
+    slotTimes = ["19:30", "20:00"];
+    fireEvent.click(confirm);
+
+    const choices = await screen.findByLabelText("Choose another time");
+    expect(screen.getByRole("alert")).toHaveTextContent(unavailable.error);
+    expect(choices).toHaveValue("");
+    expect(screen.queryByRole("option", { name: "6:00 PM" })).not.toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+    fireEvent.submit(confirm.closest("form")!);
+    expect(requests).toHaveLength(1);
+    expect(vi.mocked(fetch).mock.calls.at(-1)?.[0]).toBe(
+      `/api/openres/availability?date=${date}&partySize=12&area=tables`,
+    );
+    expect(screen.getByLabelText("Full name")).toHaveValue("Test Guest");
+    expect(screen.getByLabelText("Email")).toHaveValue("guest@example.com");
+    expect(screen.getByLabelText("Phone with country code")).toHaveValue("+12125550100");
+    expect(screen.getByLabelText("Seating requests (optional)")).toHaveValue("Please seat us together.");
+    expect(sms).toBeChecked();
+    expect(updates).toBeChecked();
+
+    fireEvent.change(choices, { target: { value: "19:30" } });
+    expect(requests).toHaveLength(1);
+    expect(confirm).toBeEnabled();
+    slotTimes = ["20:00"];
+    fireEvent.click(confirm);
+    await screen.findByRole("alert");
+    const secondChoices = await screen.findByLabelText("Choose another time");
+    expect(secondChoices).toHaveValue("");
+    expect(confirm).toBeDisabled();
+    expect(screen.queryByRole("option", { name: "7:30 PM" })).not.toBeInTheDocument();
+    fireEvent.change(secondChoices, { target: { value: "20:00" } });
+    reservationError = undefined;
+    fireEvent.click(confirm);
+    await screen.findByText("Your reservation is confirmed");
+
+    expect(requests.map((request) => request.time)).toEqual(["18:00", "19:30", "20:00"]);
+    expect(new Set(requests.map((request) => request.id)).size).toBe(3);
+    expect(new Set(requests.map((request) => request.requestKey)).size).toBe(3);
+    for (const request of requests) {
+      expect(request).toMatchObject({
+        date, partySize: 12, area: "tables", name: "Test Guest", email: "guest@example.com",
+        phone: "+12125550100", notes: "Please seat us together.", smsConsent: true, teamUpdates: true,
+      });
+    }
+  });
+
+  it("retries a failed availability request and offers the waitlist when no other times are available", async () => {
+    reservationError = unavailable;
+    render(<BookingWidget initialDate={date} />);
+    const confirm = await fillForm();
+    availabilityError = "Availability could not be checked.";
+    fireEvent.click(confirm);
+    const dialog = screen.getByRole("dialog");
+    const dialogView = within(dialog);
+    const retry = await dialogView.findByRole("button", { name: "Try again" });
+    expect(dialogView.getByText(availabilityError)).toBeVisible();
+    expect(confirm).toBeDisabled();
+    availabilityError = "";
+    slotTimes = [];
+    fireEvent.click(retry);
+    fireEvent.click(await dialogView.findByRole("button", { name: "Join waitlist" }));
+    expect(dialogView.getByLabelText("Preferred time")).toHaveValue("18:00");
+    expect(dialogView.getByLabelText("Full name")).toHaveValue("Test Guest");
+    expect(requests).toHaveLength(1);
+    reservationError = undefined;
+    fireEvent.click(dialogView.getByRole("button", { name: "Join the waitlist" }));
+    await screen.findByRole("dialog", { name: "Waitlist request received" });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toMatchObject({ waitlist: true, time: "18:00", name: "Test Guest" });
+    expect(requests[1].id).not.toBe(requests[0].id);
+    expect(requests[1].requestKey).not.toBe(requests[0].requestKey);
+  });
+
+  it("retries the same alternate booking when its response is lost", async () => {
+    reservationError = unavailable;
+    render(<BookingWidget initialDate={date} />);
+    const confirm = await fillForm();
+    slotTimes = ["19:30", "20:00"];
+    fireEvent.click(confirm);
+    fireEvent.change(await screen.findByLabelText("Choose another time"), { target: { value: "20:00" } });
+
+    reservationError = undefined;
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockRejectedValueOnce(new TypeError("Connection lost"));
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
+    const attemptedBody = fetchMock.mock.calls.at(-1)?.[1]?.body;
+    expect(JSON.parse(String(attemptedBody))).toMatchObject({ time: "20:00", name: "Test Guest" });
+    expect(screen.queryByLabelText("Choose another time")).not.toBeInTheDocument();
+    fireEvent.click(confirm);
+    await screen.findByText("Your reservation is confirmed");
+    expect(submitted).toEqual(JSON.parse(String(attemptedBody)));
+  });
+
+  it("keeps the same request identity and form for another kind of 409", async () => {
+    reservationError = { error: "Please retry with a new booking request." };
+    render(<BookingWidget initialDate={date} />);
+    const confirm = await fillForm();
+    fireEvent.click(confirm);
+    expect(await screen.findByRole("alert")).toHaveTextContent(reservationError.error);
+    expect(screen.queryByLabelText("Choose another time")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Full name")).toHaveValue("Test Guest");
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(2);
+    expect(confirm).toBeEnabled();
+    reservationError = undefined;
+    fireEvent.click(confirm);
+    await screen.findByText("Your reservation is confirmed");
+    expect(requests[1]).toEqual(requests[0]);
+  });
 });
 async function book() {
   fireEvent.click(

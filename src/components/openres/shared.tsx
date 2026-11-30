@@ -22,7 +22,7 @@ export async function api<T>(url: string, options?: RequestInit): Promise<T> {
   if (!response.ok)
     throw Object.assign(
       new Error(data.error || "Something went wrong. Please try again."),
-      { status: response.status },
+      { status: response.status, code: data.code },
     );
   return data as T;
 }

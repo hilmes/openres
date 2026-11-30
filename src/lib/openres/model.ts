@@ -345,6 +345,7 @@ export class BookingError extends Error {
   constructor(
     message: string,
     public status = 400,
+    public code?: "slot_unavailable",
   ) {
     super(message);
   }

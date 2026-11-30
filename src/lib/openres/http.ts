@@ -30,7 +30,7 @@ export async function handle(action: () => Promise<Response>) {
         400,
       );
     if (error instanceof BookingError)
-      return json({ error: error.message }, error.status);
+      return json({ error: error.message, code: error.code }, error.status);
     // Never log request bodies, management tokens, or database connection strings.
     console.error(
       "[openres] request failed",

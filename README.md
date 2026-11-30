@@ -37,6 +37,8 @@ You can run this check while the interactive demo is open. It starts a separate 
 
 Each successful step prints `PASS`. A failed check prints `FAIL` and exits with a nonzero status. The command removes its temporary files when finished.
 
+If another guest books the last table while your form is open, **Choose another time** lets you keep your details and confirm a different slot. To try this from two browser tabs and check both bookings on the staff desk, see the [last-table simulator walkthrough](docs/acceptance/2026-11-29-booking-conflict/README.md).
+
 For the deposit workflow, run the bundled fake provider and guest-form tests. They cover deposit-free waitlist offers, reopening a hold, capture, cancellation, refunds and crediting a fake point-of-sale check. All payment data is synthetic. The command exits nonzero if any assertion fails.
 
 ```sh
