@@ -66,7 +66,9 @@ Ordinary reservations go straight to date, party size and time. Sports-oriented 
 
 ## Visual theme
 
-The default skin uses warm near-black paper, bone text, restrained teal accents, Archivo body/display type and Fragment Mono labels. Fonts are served locally with their OFL notices; browsers make no font-provider requests. Theme tokens live in `src/app/globals.css`, while booking and desk layouts live in `src/components/openres/openres.module.css`.
+Guest booking uses warm near-black paper, bone text and teal actions. The staff desk follows Mesa's dark palette and typographic hierarchy. Booked covers is the lead figure in Archivo. Three ruled rows show seated guests, arriving parties and waiting parties, with their counts in Fragment Mono. Sandstone highlights actions and selection. On the floor, blue identifies reservations, a gold diamond marks arrivals, and green marks seated tables.
+
+Archivo and Fragment Mono are served locally with their OFL notices. The base tokens live in `src/app/globals.css`. Staff palette overrides and the booking and desk layouts live in `src/components/openres/openres.module.css`.
 
 ## Deploy your own installation
 

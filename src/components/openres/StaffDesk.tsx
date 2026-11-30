@@ -788,7 +788,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                     placeholder={
                       tab === "guests"
                         ? "Search guest name"
-                        : "Search name, email, phone"
+                        : "Name, email or phone"
                     }
                   />
                 </label>
@@ -805,41 +805,41 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                 </button>
               </div>
               {tab !== "guests" && (
-                <div className={styles.leanStats}>
-                  <div>
-                    <span>Covers</span>
-                    <strong>
+                <dl className={styles.serviceSummary} aria-label="Service summary">
+                  <div className={styles.bookedCovers}>
+                    <dt>Booked covers</dt>
+                    <dd>
                       {active.reduce((n, r) => n + r.partySize, 0)}
-                    </strong>
+                    </dd>
                   </div>
-                  <div>
-                    <span>Seated</span>
-                    <strong>
+                  <div className={styles.summaryRow}>
+                    <dt>Seated guests</dt>
+                    <dd>
                       {reservations
                         .filter((r) => r.status === "seated")
                         .reduce((n, r) => n + r.partySize, 0)}
-                    </strong>
+                    </dd>
                   </div>
-                  <div>
-                    <span>Arriving</span>
-                    <strong>
+                  <div className={styles.summaryRow}>
+                    <dt>Arriving parties</dt>
+                    <dd>
                       {
                         reservations.filter((r) =>
                           ["confirmed", "arrived"].includes(r.status),
                         ).length
                       }
-                    </strong>
+                    </dd>
                   </div>
-                  <div>
-                    <span>Waiting</span>
-                    <strong>
+                  <div className={styles.summaryRow}>
+                    <dt>Waiting parties</dt>
+                    <dd>
                       {
                         reservations.filter((r) => r.status === "waitlisted")
                           .length
                       }
-                    </strong>
+                    </dd>
                   </div>
-                </div>
+                </dl>
               )}
               {tab === "reservations" && <SupporterTally reservations={reservations} />}
               {tab === "guests" ? (
@@ -960,10 +960,10 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                       {view === "list" ? (
                         <div className={styles.reservationList}>
                           <div className={styles.listHead}>
-                            <span>TIME / PARTY</span>
-                            <span>GUEST</span>
-                            <span>TABLE</span>
-                            <span>STATUS</span>
+                            <span>Time / party</span>
+                            <span>Guest</span>
+                            <span>Table</span>
+                            <span>Status</span>
                           </div>
                           {loading && !data ? (
                             <div className={styles.empty}>
@@ -1101,7 +1101,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                         className={`${styles.detail} ${assigning ? styles.assigningDetail : ""}`}
                       >
                         <div className={styles.panelHeading}>
-                          <span className={styles.eyebrow}>GUEST DETAILS</span>
+                          <span className={styles.eyebrow}>Guest details</span>
                           <button
                             className={styles.iconButton}
                             aria-label="Close guest details"
@@ -1127,7 +1127,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                           {dateLabel(selected.date)}
                         </p>
                         <section className={styles.visitSummary} aria-label="Venue visit history">
-                          <span className={styles.eyebrow}>AT THIS VENUE</span>
+                          <span className={styles.eyebrow}>At this venue</span>
                           <strong>{!selectedVisits?.matchedBy ? "Visit history unavailable" : selectedVisits.completedVisits ? `Returning guest · ${selectedVisits.completedVisits} prior completed ${selectedVisits.completedVisits === 1 ? "visit" : "visits"}` : "No prior completed visits"}</strong>
                           {selectedVisits?.lastVisit && <p>Last visit · {dateLabel(selectedVisits.lastVisit)}</p>}
                           <small>{selectedVisits?.matchedBy ? `Matched by booking ${selectedVisits.matchedBy}. Shared contact details can represent different guests.` : "No matching contact evidence. Guests are never linked by name alone."}</small>
