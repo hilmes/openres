@@ -2,17 +2,20 @@ import { z } from "zod";
 import { BookingError, guestReservation } from "@/lib/openres/model";
 import { body, guestAccess, handle, json } from "@/lib/openres/http";
 import { readReservation } from "@/lib/openres/store";
-import { advanceWaitlist, confirmPayment, depositPayable, resumePayment, settleDeposit, updateReservation } from "@/lib/openres/service";
+import { advanceWaitlist, confirmPayment, depositPayable, reconcileGuestDeposit, resumePayment, settleDeposit, updateReservation } from "@/lib/openres/service";
 import { sendOfferEmail, sendReservationEmail } from "@/lib/openres/email";
 type Context = { params: Promise<{ id: string }> };
 export async function GET(request: Request, context: Context) {
   return handle(async () => {
     const { id } = await context.params;
     guestAccess(request, id);
-    let reservation = await readReservation(id);
-    if (!reservation) throw new BookingError("Reservation not found.", 404);
+    const found = await readReservation(id);
+    if (!found) throw new BookingError("Reservation not found.", 404);
+    let reservation = found;
     // A guest who paid but never got back to the confirmation page is caught up here.
-    if (reservation.payment?.status === "pending") reservation = await confirmPayment(id).catch(() => reservation!);
+    if (reservation.payment?.status === "pending") {
+      reservation = await reconcileGuestDeposit(reservation, undefined, sendReservationEmail).catch(async () => (await readReservation(id)) ?? found);
+    }
     return json({ reservation: guestReservation(reservation), depositPayable: depositPayable(reservation) });
   });
 }
@@ -30,11 +33,12 @@ export async function POST(request: Request, context: Context) {
     const { id } = await context.params;
     guestAccess(request, id);
     const { resume } = paymentRequest.parse(await body(request));
-    const before = await readReservation(id);
-    const result = resume ? await resumePayment(id) : { reservation: await confirmPayment(id) };
-    const { reservation } = result;
-    const emailed = before?.payment?.status === "pending" && reservation.payment?.status === "paid" ? await sendReservationEmail(reservation) : false;
-    return json({ reservation: guestReservation(reservation), emailed, ...(result.payment ? { payment: result.payment } : {}) });
+    let emailed = false;
+    const onPaid = async (reservation: Parameters<typeof sendReservationEmail>[0]) => {
+      emailed = await sendReservationEmail(reservation);
+    };
+    const result = resume ? await resumePayment(id, undefined, onPaid) : { reservation: await confirmPayment(id, undefined, { onPaid }) };
+    return json({ reservation: guestReservation(result.reservation), emailed, ...("payment" in result && result.payment ? { payment: result.payment } : {}) });
   });
 }
 export async function PATCH(request: Request, context: Context) {

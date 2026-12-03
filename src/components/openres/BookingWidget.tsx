@@ -94,8 +94,23 @@ export function BookingWidget({
   } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [paying, setPaying] = useState<PaymentStep | null>(null);
-  // A guest who closed the card form while the provider can resume it: their table is still held.
   const [held, setHeld] = useState<PaymentStep | null>(null);
+  const [holdClock, setHoldClock] = useState(0);
+  const heldStep = paying ?? held;
+  const holdDeadline = Date.parse(heldStep?.payment.expiresAt || "");
+  const holdLive = holdDeadline > holdClock;
+  useEffect(() => {
+    if (!Number.isFinite(holdDeadline)) return;
+    const tick = () => setHoldClock(Date.now());
+    const timer = window.setTimeout(tick, Math.max(0, holdDeadline - Date.now()));
+    window.addEventListener("focus", tick);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", tick);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [holdDeadline]);
   const [busy, setBusy] = useState(false);
   const [bookingError, setBookingError] = useState("");
   const [notice, setNotice] = useState("");
@@ -135,6 +150,10 @@ export function BookingWidget({
   }, [date, partySize, area, refresh, match, paths.api]);
   const select = (trigger: HTMLButtonElement, time: string, waitlist = false) => {
     selectionTrigger.current = trigger;
+    if (heldStep && holdLive) {
+      setNotice("Finish your active deposit or use your private link to release the table.");
+      return;
+    }
     requestId.current = crypto.randomUUID();
     requestKey.current = crypto.randomUUID();
     setBookingError("");
@@ -170,36 +189,61 @@ export function BookingWidget({
       setRefresh((v) => v + 1);
       // With a deposit due, the booking is only held until the card form completes.
       if (result.payment) {
-        setPaying(result as PaymentStep);
-        return;
+        setHoldClock(Date.now());
+        setHeld(null);
+        setPaying({ ...result, payment: result.payment });
+      } else {
+        setReceipt(result);
+        if (!result.reservation.payment || result.reservation.payment.status === "paid") onBooked?.(result.reservation);
       }
-      setReceipt(result);
-      onBooked?.(result.reservation);
     } catch (e) {
       setBookingError((e as Error).message);
     } finally {
       setBusy(false);
     }
   };
-  /** The card form finished: ask the server, which asks the provider, before showing a confirmation. */
-  const paid = async () => {
-    if (!paying) return;
+  async function deposit(step: PaymentStep, resume: boolean) {
+    if (busy) return;
+    if (resume && Date.now() >= holdDeadline) {
+      setHoldClock(Date.now());
+      return;
+    }
     setBusy(true);
     setBookingError("");
     try {
-      const result = await api<Omit<Receipt, "token">>(`${paths.api}/reservations/${paying.reservation.id}`, {
-        method: "POST", body: "{}", headers: { Authorization: `Bearer ${paying.token}` },
-      });
-      setReceipt({ ...result, token: paying.token });
-      setPaying(null);
-      setRefresh((v) => v + 1);
-      onBooked?.(result.reservation);
+      const result = await api<Omit<Receipt, "token"> & Partial<Pick<PaymentStep, "payment">>>(
+        `${paths.api}/reservations/${step.reservation.id}`,
+        {
+          method: "POST",
+          body: JSON.stringify(resume ? { resume: true } : {}),
+          headers: { Authorization: `Bearer ${step.token}` },
+        },
+      );
+      setHoldClock(Date.now());
+      if (result.payment) {
+        setPaying({ ...result, token: step.token, payment: { ...result.payment, resumable: step.payment.resumable } });
+        setHeld(null);
+      } else if (result.reservation.payment?.status === "paid" && result.reservation.status === "confirmed") {
+        setReceipt({ ...result, token: step.token });
+        setPaying(null);
+        setHeld(null);
+        setRefresh((v) => v + 1);
+        onBooked?.(result.reservation);
+      } else {
+        setPaying(null);
+        setHeld(step);
+        setBookingError("Check your private reservation link for the deposit outcome.");
+      }
     } catch (e) {
       setBookingError((e as Error).message);
+      if ((e as { status?: number }).status === 409) {
+        setHeld(step);
+        setPaying(null);
+      }
     } finally {
       setBusy(false);
     }
-  };
+  }
   const due = match && !selection?.waitlist && data?.deposit ? depositDue({ partySize, match }, { deposit: data.deposit }) : 0;
   const copyLink = useCallback(async (text: string) => {
     try {
@@ -222,9 +266,10 @@ export function BookingWidget({
       ? `${typeof window !== "undefined" ? window.location.origin : ""}${paths.manage}#${step.reservation.id}.${step.token}`
       : "";
   const managementLink = linkTo(receipt);
-  const heldUntil = held?.payment.expiresAt
-    ? new Date(held.payment.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })
+  const heldUntil = heldStep?.payment.expiresAt
+    ? new Date(heldStep.payment.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone, timeZoneName: "short" })
     : "";
+  const incomplete = receipt?.reservation.payment && receipt.reservation.payment.status !== "paid";
   return (
     <div
       className={`${styles.guest} ${styles.widget} ${className}`}
@@ -428,6 +473,34 @@ export function BookingWidget({
           </section>
         </>
       )}
+      {heldStep && (!paying || !holdLive) && (
+        <div className={styles.receipt}>
+          <h3>Reservation deposit</h3>
+          {holdLive ? (
+            <p>Your table is held until {heldUntil}. Finish paying to confirm it.</p>
+          ) : (
+            <p>The payment deadline has passed. Check your private link for the final status before booking again.</p>
+          )}
+          <ErrorMessage error={bookingError} />
+          {held && holdLive && (
+            <button type="button" className={styles.primaryButton} disabled={busy} onClick={() => {
+              if (held.payment.resumable) void deposit(held, true);
+              else if (Date.now() < holdDeadline) {
+                setPaying(held);
+                setHeld(null);
+              } else setHoldClock(Date.now());
+            }}>
+              Pay the deposit now
+            </button>
+          )}
+          <a href={linkTo(heldStep)} className={styles.textButton}>
+            Open your private reservation <ArrowUpRight size={16} />
+          </a>
+          <button type="button" className={styles.secondaryButton} onClick={() => void copyLink(linkTo(heldStep))}>
+            Copy private reservation link
+          </button>
+        </div>
+      )}
       <span className={styles.notice} role="status">
         {notice}
       </span>
@@ -555,54 +628,28 @@ export function BookingWidget({
           </form>
         </Modal>
       )}
-      {paying && (
+      {paying && holdLive && (
         <Modal busy={busy} title="Pay your deposit" onClose={() => {
           if (busy) return;
-          if (paying.payment.resumable) setHeld(paying);
-          else setNotice("Your table is held for a few minutes. Book again to pay the deposit.");
+          setHeld(paying);
           setPaying(null);
         }}>
           <div className={styles.bookingForm}>
             <div className={styles.bookingSummary}>
               <strong>{moneyLabel(paying.payment.amount, paying.payment.currency)} deposit</strong>
               <span>{dateLabel(paying.reservation.date)} · {timeLabel(paying.reservation.time)} · {paying.reservation.partySize} guests</span>
-              <small>Your table is held while you pay. The deposit comes off your bill.</small>
+              <small>Your table is held until {heldUntil}. The deposit comes off your bill.</small>
             </div>
             <ErrorMessage error={bookingError} />
-            <PaymentSlot clientSecret={paying.payment.clientSecret} amount={paying.payment.amount} currency={paying.payment.currency} onPaid={paid} onError={setBookingError}
+            <PaymentSlot clientSecret={paying.payment.clientSecret} amount={paying.payment.amount} currency={paying.payment.currency} onPaid={() => void deposit(paying, false)} onError={setBookingError}
               fallback={<p role="alert" className={styles.error}>Card payment is not set up here. Please contact the venue.</p>} />
-          </div>
-        </Modal>
-      )}
-      {held && (
-        <Modal title="Your table is held" onClose={() => setHeld(null)}>
-          <div className={styles.receipt}>
-            <h3>Deposit not paid yet</h3>
-            <p>
-              {dateLabel(held.reservation.date)} · {timeLabel(held.reservation.time)}
-              <br />
-              {held.reservation.partySize} guests · {venue.name}
-            </p>
-            <p>We are holding your table until {heldUntil}. You have not been charged. After that the table is released.</p>
-            <p className={styles.finePrint}>
-              To pay later, keep your private link: it is the way back to this booking, and no email is sent until the deposit is paid.
-            </p>
-            <button className={styles.primaryButton} onClick={() => { setPaying(held); setHeld(null); }}>
-              Pay the deposit now
-            </button>
-            <button className={styles.secondaryButton} onClick={() => copyLink(linkTo(held))}>
-              Copy private reservation link
-            </button>
-            <a href={linkTo(held)} className={styles.textButton}>
-              Open your reservation <ArrowUpRight size={16} />
-            </a>
           </div>
         </Modal>
       )}
       {receipt && (
         <Modal
           title={
-            receipt.reservation.status === "waitlisted"
+            incomplete ? "Check your reservation" : receipt.reservation.status === "waitlisted"
               ? "Waitlist request received"
               : "Reservation confirmed"
           }
@@ -610,7 +657,7 @@ export function BookingWidget({
         >
           <div className={styles.receipt}>
             <h3>
-              {receipt.reservation.status === "waitlisted"
+              {incomplete ? "Check your reservation status" : receipt.reservation.status === "waitlisted"
                 ? "Waitlist request received"
                 : "Your reservation is confirmed"}
             </h3>

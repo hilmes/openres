@@ -46,7 +46,7 @@ const provider = vi.hoisted(() => {
 vi.mock("@/config/payments", () => ({ get paymentAdapter() { return provider.state.installed ? provider.adapter : null; } }));
 
 import { depositDue, DEFAULT_SETTINGS, guestReservation, NO_DEPOSIT, TABLES, type Settings } from "./model";
-import { confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
+import { advanceWaitlist, confirmPayment, createReservation, depositPayable, refundDepositNow, resumePayment, settleDeposit, settleLapsedDeposits, updateReservation, updateSettings } from "./service";
 import { readReservation, readSettings } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "openres-deposits-test-"));
@@ -242,7 +242,7 @@ describe("paying later from the private link", () => {
     const { reservation } = await book();
     expect(depositPayable(reservation, later(10))).toBe(false);
     await expect(resumePayment(reservation.id, later(11))).rejects.toMatchObject({ status: 409, message: expect.stringContaining("ran out") });
-    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void", expiresAt: later(10).toISOString() } });
     expect(provider.state.intents.get(`pi_${reservation.id}`)?.cancelled).toBe(true);
   });
 
@@ -329,4 +329,80 @@ describe("after the booking ends", () => {
     expect(await refundDepositNow(paid.id, "manager", later(5))).toMatchObject({ payment: { status: "refunded" } });
     expect((await readReservation(paid.id))?.history.at(-1)).toMatchObject({ actor: "manager", action: "Deposit refunded" });
   });
+});
+
+it("sends a recovered payment confirmation only once across a browser request and a signed provider notification", async () => {
+  const { reservation } = await book();
+  pay(reservation.id);
+  const onPaid = vi.fn(async () => {});
+  const [checked, notified] = await Promise.all([
+    confirmPayment(reservation.id, later(1), { onPaid }),
+    confirmPayment(reservation.id, later(1), { onPaid, expectedIntentId: reservation.payment!.intentId }),
+  ]);
+  expect(checked.payment?.status).toBe("paid");
+  expect(notified.payment?.status).toBe("paid");
+  expect(onPaid).toHaveBeenCalledTimes(1);
+});
+
+it("protects a waitlist offer made while the original payment check crosses its deadline", async () => {
+  settings({ waitlistOffers: true });
+  const { reservation } = await book();
+  const waiting = await book({ waitlist: true });
+  let start!: () => void;
+  let finish!: () => void;
+  const started = new Promise<void>((resolve) => { start = resolve; });
+  const providerResponse = new Promise<void>((resolve) => { finish = resolve; });
+  const status = vi.spyOn(provider.adapter, "status").mockImplementationOnce(async () => {
+    start();
+    await providerResponse;
+    return { paid: true, amount: 4000 };
+  });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(later(9));
+    const check = expect(confirmPayment(reservation.id)).rejects.toMatchObject({ status: 409, message: expect.stringContaining("refunded in full") });
+    await started;
+    vi.setSystemTime(later(11));
+    expect((await advanceWaitlist(date, later(11))).map((record) => record.id)).toEqual([waiting.reservation.id]);
+    finish();
+    await check;
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "refunded" } });
+    expect(await readReservation(waiting.reservation.id)).toMatchObject({ offer: { tableId: "11" } });
+  } finally {
+    status.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("refunds a signed late payment for the original intent after the hold was voided", async () => {
+  const { reservation } = await book();
+  const intentId = reservation.payment!.intentId;
+  await settleLapsedDeposits(date, later(11), true);
+  expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void" } });
+  const replacement = await book({}, undefined, later(12));
+  const onPaid = vi.fn(async () => {});
+  const status = vi.spyOn(provider.adapter, "status").mockResolvedValue({ paid: true, amount: 4000 });
+  const refund = vi.spyOn(provider.adapter, "refund");
+  try {
+    await confirmPayment(reservation.id, later(12), { onPaid, expectedIntentId: "pi_unrelated" });
+    expect(status).not.toHaveBeenCalled();
+    expect(refund).not.toHaveBeenCalled();
+
+    provider.state.failRefund = true;
+    const event = { onPaid, expectedIntentId: intentId };
+    await expect(confirmPayment(reservation.id, later(12), event)).rejects.toMatchObject({ status: 502 });
+    expect(await readReservation(reservation.id)).toMatchObject({ status: "cancelled", payment: { status: "void", refundFailed: true } });
+
+    provider.state.failRefund = false;
+    const recovered = await confirmPayment(reservation.id, later(13), event);
+    expect(recovered).toMatchObject({ status: "cancelled", payment: { status: "refunded", refundFailed: false } });
+    expect(recovered.history.at(-1)).toMatchObject({ action: "Deposit refunded" });
+    expect(await confirmPayment(reservation.id, later(14), event)).toEqual(recovered);
+    expect(refund.mock.calls).toEqual([[intentId], [intentId]]);
+    expect(await readReservation(replacement.reservation.id)).toMatchObject({ status: "confirmed", tableId: reservation.tableId });
+    expect(onPaid).not.toHaveBeenCalled();
+  } finally {
+    status.mockRestore();
+    refund.mockRestore();
+  }
 });

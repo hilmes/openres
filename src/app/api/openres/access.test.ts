@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ currentStaff:vi.fn(), readReservations:vi.fn(), readSettings:vi.fn(), recordAccessAudit:vi.fn(), readReservation:vi.fn(), visitHistory:vi.fn(), purgeExpired:vi.fn(), eraseGuest:vi.fn(), refundDepositNow:vi.fn(), supporterContacts:vi.fn(), supporterTeams:vi.fn() }));
+const mocks = vi.hoisted(() => ({ currentStaff:vi.fn(), readReservations:vi.fn(), readSettings:vi.fn(), recordAccessAudit:vi.fn(), readReservation:vi.fn(), resumePayment:vi.fn(), visitHistory:vi.fn(), purgeExpired:vi.fn(), eraseGuest:vi.fn(), refundDepositNow:vi.fn(), supporterContacts:vi.fn(), supporterTeams:vi.fn() }));
 vi.mock('server-only',()=>({}));
 vi.mock('@/lib/openres/auth',()=>({currentStaff:mocks.currentStaff}));
 vi.mock('@/lib/openres/store',()=>({localMode:()=>false,...mocks}));
-vi.mock('@/lib/openres/service',()=>({visitHistory:mocks.visitHistory,verifyManagementToken:(_id:string,token:string)=>token==='valid',createReservation:vi.fn(),updateReservation:vi.fn(),purgeIfDue:vi.fn(),settleLapsedDeposits:vi.fn(),settleDeposit:vi.fn(),confirmPayment:vi.fn(),refundDepositNow:mocks.refundDepositNow,advanceWaitlist:vi.fn(async()=>[]),advanceWaitlistIfDue:vi.fn(async()=>[]),purgeExpired:mocks.purgeExpired,eraseGuest:mocks.eraseGuest,supporterContacts:mocks.supporterContacts,supporterTeams:mocks.supporterTeams}));
+vi.mock('@/lib/openres/service',()=>({visitHistory:mocks.visitHistory,resumePayment:mocks.resumePayment,verifyManagementToken:(_id:string,token:string)=>token==='valid',createReservation:vi.fn(),updateReservation:vi.fn(),purgeIfDue:vi.fn(),settleLapsedDeposits:vi.fn(),settleDeposit:vi.fn(),confirmPayment:vi.fn(),refundDepositNow:mocks.refundDepositNow,advanceWaitlist:vi.fn(async()=>[]),advanceWaitlistIfDue:vi.fn(async()=>[]),purgeExpired:mocks.purgeExpired,eraseGuest:mocks.eraseGuest,supporterContacts:mocks.supporterContacts,supporterTeams:mocks.supporterTeams}));
 vi.mock('@/lib/openres/email',()=>({sendReservationEmail:vi.fn(),sendOfferEmail:vi.fn()}));
 import { GET as desk, PATCH as deskPatch } from './desk/route';
 import { GET as exportBook } from './export/route';
-import { GET as guest } from './reservations/[id]/route';
+import { GET as guest, POST as guestPayment } from './reservations/[id]/route';
 import { POST as retention } from './retention/route';
 import { GET as supporters } from './supporters/route';
 import { body } from '@/lib/openres/http';
@@ -37,6 +37,29 @@ it('returns only projected history and audits the read',async()=>{
 it('does not reveal a booking without its private link token',async()=>{
   expect((await guest(new Request('https://example.com/api/openres/reservations/test'),{params:Promise.resolve({id:'550e8400-e29b-41d4-a716-446655440000'})})).status).toBe(401);
   expect(mocks.readReservation).not.toHaveBeenCalled();
+});
+it('resumes a deposit only through the authorized same-origin management action', async () => {
+  const id = '550e8400-e29b-41d4-a716-446655440000';
+  const context = { params: Promise.resolve({ id }) };
+  const request = (token: string, origin = 'https://example.com') => new Request(`https://example.com/api/openres/reservations/${id}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ resume: true }),
+  });
+  expect((await guestPayment(request('invalid'), context)).status).toBe(401);
+  expect((await guestPayment(request('valid', 'https://other.example'), context)).status).toBe(403);
+  expect(mocks.resumePayment).not.toHaveBeenCalled();
+
+  mocks.resumePayment.mockResolvedValue({
+    reservation: { id, status: 'confirmed', payment: { intentId: 'provider-id', status: 'pending', amount: 4000, currency: 'usd' } },
+    payment: { clientSecret: 'provider-client-secret', amount: 4000, currency: 'usd' },
+  });
+  const response = await guestPayment(request('valid'), context);
+  expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  expect(mocks.resumePayment).toHaveBeenCalledWith(id, undefined, expect.any(Function));
+  const result = await response.json();
+  expect(result.payment.clientSecret).toBe('provider-client-secret');
+  expect(result.reservation.payment).not.toHaveProperty('intentId');
 });
 it('rejects cross-origin requests and oversized bodies',async()=>{
   await expect(body(new Request('https://example.com/api/openres/desk',{method:'POST',headers:{origin:'https://other.example','Content-Type':'application/json'},body:'{}'}))).rejects.toMatchObject({status:403});
