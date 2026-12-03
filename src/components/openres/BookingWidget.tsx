@@ -100,6 +100,8 @@ export function BookingWidget({
   const [bookingError, setBookingError] = useState("");
   const [notice, setNotice] = useState("");
   const [showAll, setShowAll] = useState(false);
+  const selectionTrigger = useRef<HTMLButtonElement>(null);
+  const timeChooser = useRef<HTMLInputElement>(null);
   const requestId = useRef("");
   const requestKey = useRef("");
   const [refresh, setRefresh] = useState(0);
@@ -131,7 +133,8 @@ export function BookingWidget({
       });
     return () => abort.abort();
   }, [date, partySize, area, refresh, match, paths.api]);
-  const select = (time: string, waitlist = false) => {
+  const select = (trigger: HTMLButtonElement, time: string, waitlist = false) => {
+    selectionTrigger.current = trigger;
     requestId.current = crypto.randomUUID();
     requestKey.current = crypto.randomUUID();
     setBookingError("");
@@ -316,6 +319,7 @@ export function BookingWidget({
                 <input
                   type="time"
                   step={900}
+                  ref={timeChooser}
                   value={timePreference}
                   onChange={(e) => setTimePreference(e.target.value)}
                 />
@@ -377,7 +381,7 @@ export function BookingWidget({
                       <button
                         key={slot.time}
                         aria-label={`Reserve at ${timeLabel(slot.time)}`}
-                        onClick={() => select(slot.time)}
+                        onClick={(event) => select(event.currentTarget, slot.time)}
                       >
                         <strong>{timeLabel(slot.time)}</strong>
                         <span>{area === "any" ? "Table" : AREAS[area]}</span>
@@ -411,7 +415,7 @@ export function BookingWidget({
                 </div>
                 <button
                   className={styles.secondaryButton}
-                  onClick={() => select(timePreference, true)}
+                  onClick={(event) => select(event.currentTarget, timePreference, true)}
                 >
                   Join waitlist
                 </button>
@@ -433,6 +437,14 @@ export function BookingWidget({
           title={
             selection.waitlist ? "Join the waitlist" : `Reserve at ${venue.name}`
           }
+          restoreFocus={() => {
+            const trigger = selectionTrigger.current;
+            if (trigger?.isConnected) {
+              trigger.focus();
+              if (document.activeElement === trigger) return;
+            }
+            timeChooser.current?.focus();
+          }}
           onClose={() => {
             if (!busy) setSelection(null);
           }}
