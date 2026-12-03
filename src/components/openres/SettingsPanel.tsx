@@ -1,9 +1,9 @@
 "use client";
 import { venue } from '@/config/venue';
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import {
   AREAS,
-  NO_DEPOSIT,
+  DEFAULT_SETTINGS,
   TABLES,
   timeString,
   type Settings,
@@ -14,21 +14,30 @@ import styles from "./openres.module.css";
 export function SettingsPanel({
   initial,
   onSaved,
+  onError,
 }: {
   initial: Settings;
   onSaved: () => void;
+  onError?: (error: unknown) => void;
 }) {
   const paths = usePaths();
-  const [settings, setSettings] = useState(() => structuredClone(initial));
+  const [savedSettings, setSavedSettings] = useState(() => ({ ...DEFAULT_SETTINGS, ...initial }));
+  const [settings, setSettings] = useState(savedSettings);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [pending, setPending] = useState<"save" | "purge" | null>(null);
+  const saveStatusId = useId();
   const [purge, setPurge] = useState("");
-  const deposit = settings.deposit ?? NO_DEPOSIT;
-  // Run the retention pass against the saved period, never an unsaved edit.
-  const savedRetention = initial.retentionDays ?? null;
+  const deposit = settings.deposit;
+  const savedRetention = savedSettings.retentionDays;
+  const dirty = (Object.keys(savedSettings) as (keyof Settings)[]).some((key) => {
+    if (key === "disabledTables")
+      return JSON.stringify([...settings.disabledTables].sort()) !==
+        JSON.stringify([...savedSettings.disabledTables].sort());
+    return JSON.stringify(settings[key]) !== JSON.stringify(savedSettings[key]);
+  });
   async function purgeNow() {
-    setBusy(true);
+    setPending("purge");
     setError("");
     setPurge("");
     try {
@@ -37,31 +46,36 @@ export function SettingsPanel({
         ? `Removed guest details from ${result.removed} past ${result.removed === 1 ? "reservation" : "reservations"}.${result.more ? " More remain; run it again." : ""}`
         : "Nothing is past the retention period.");
     } catch (e) {
+      onError?.(e);
       setError((e as Error).message);
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   function change(patch: Partial<Settings>) {
     setSettings((s) => ({ ...s, ...patch }));
-    setSaved(false);
+    setSaveError("");
   }
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
-    setError("");
+    if (!dirty || pending) return;
+    setPending("save");
+    setSaveError("");
     try {
       const data = await api<{ settings: Settings }>(
         `${paths.api}/settings`,
         { method: "PUT", body: JSON.stringify(settings) },
       );
-      setSettings(data.settings);
-      setSaved(true);
+      setSavedSettings(data.settings);
+      setSettings((current) => current === settings
+        ? data.settings
+        : { ...current, version: data.settings.version });
       onSaved();
     } catch (e) {
-      setError((e as Error).message);
+      onError?.(e);
+      setSaveError((e as Error).message);
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
   return (
@@ -71,16 +85,7 @@ export function SettingsPanel({
           <span className={styles.eyebrow}>THE HOUSE RULES</span>
           <h2>Booking settings</h2>
         </div>
-        <button disabled={busy} className={styles.primaryButton}>
-          {busy ? "Saving…" : "Save settings"}
-        </button>
       </div>
-      <ErrorMessage error={error} />
-      {saved && (
-        <p role="status" className={styles.success}>
-          Settings saved.
-        </p>
-      )}
       <section>
         <h3>Online reservations</h3>
         <label className={styles.checkLabel}>
@@ -281,7 +286,7 @@ export function SettingsPanel({
         <label className={styles.checkLabel}>
           <input
             type="checkbox"
-            checked={!!settings.waitlistOffers}
+            checked={settings.waitlistOffers}
             onChange={(e) => change({ waitlistOffers: e.target.checked })}
           />{" "}
           Offer a freed table to the next waitlisted party by email
@@ -292,7 +297,7 @@ export function SettingsPanel({
             type="number"
             min={5}
             max={120}
-            value={settings.offerMinutes ?? 15}
+            value={settings.offerMinutes}
             disabled={!settings.waitlistOffers}
             onChange={(e) => change({ offerMinutes: Number(e.target.value) })}
             required
@@ -327,10 +332,23 @@ export function SettingsPanel({
           reporting. This runs once a day. It cannot be undone, and it does not reach database
           backups or email already delivered.
         </p>
-        <button type="button" className={styles.secondaryButton} disabled={busy || !savedRetention} onClick={purgeNow}>
-          Remove expired details now
+        <p id={`${saveStatusId}-retention`} className={styles.finePrint}>
+          {savedRetention === null
+            ? "Automatic expiration is off. Choose a period and save to enable removal."
+            : `Removal uses the saved ${savedRetention}-day retention period.`}
+          {savedRetention !== null && savedRetention !== settings.retentionDays &&
+            " Save the new period before using it to remove expired details."}
+        </p>
+        <button
+          type="button"
+          className={styles.secondaryButton}
+          disabled={pending !== null || savedRetention === null}
+          aria-describedby={`${saveStatusId}-retention`}
+          onClick={purgeNow}
+        >
+          {pending === "purge" ? "Removing expired details…" : "Remove expired details now"}
         </button>
-        {!savedRetention && <p className={styles.finePrint}>Choose a period and save to enable removal.</p>}
+        <ErrorMessage error={error} />
         {purge && <p role="status" className={styles.success}>{purge}</p>}
       </section>
       <section>
@@ -349,6 +367,22 @@ export function SettingsPanel({
           />
         </label>
       </section>
+      <div className={styles.settingsSaveBar}>
+        <div>
+          <p id={saveStatusId} role="status">
+            {pending === "save" ? "Saving settings…" : dirty ? "Unsaved changes." : "Settings saved."}
+          </p>
+          <ErrorMessage error={saveError} />
+        </div>
+        <button
+          type="submit"
+          aria-disabled={!dirty || pending !== null}
+          aria-describedby={saveStatusId}
+          className={styles.primaryButton}
+        >
+          Save settings
+        </button>
+      </div>
     </form>
   );
 }

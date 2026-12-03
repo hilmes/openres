@@ -1164,6 +1164,27 @@
 .settings {
   max-width: 850px;
 }
+.settingsSaveBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 12px;
+}
+.settingsSaveBar button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.settings :is(input, select, textarea, button) {
+  scroll-margin-bottom: 96px;
+}
 .settings section {
   background: var(--surface);
   border: 1px solid var(--line);
