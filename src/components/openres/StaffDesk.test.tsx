@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { StaffDesk } from "./StaffDesk";
+import { OpenResPathsProvider } from "./paths";
 import {
   addDays,
   DEFAULT_SETTINGS,
@@ -15,12 +16,15 @@ import {
 } from "@/lib/openres/model";
 let reservation: Reservation;
 let unauthorized = false;
+let waiting: Reservation[];
 let mutations: Record<string, unknown>[];
 let visits = 0;
 beforeEach(() => {
   unauthorized = false;
   mutations = [];
   visits = 0;
+  waiting = [];
+  window.history.replaceState(null, "", "/");
   Object.defineProperty(document, "visibilityState", {
     configurable: true,
     value: "visible",
@@ -56,37 +60,37 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
+      if (unauthorized) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ error: "Staff session required" }),
+        };
+      }
       if (options?.method === "PATCH") {
         const patch = JSON.parse(String(options.body));
         mutations.push(patch);
-        reservation = {
-          ...reservation,
-          ...patch,
-          version: reservation.version + 1,
-        };
+        const current = waiting.find((party) => party.id === patch.id) ?? reservation;
+        const updated = { ...current, ...patch, version: current.version + 1 };
+        if (current === reservation) reservation = updated;
+        else waiting = waiting.map((party) => party.id === updated.id ? updated : party);
         return {
           ok: true,
-          json: async () => ({ reservation, emailed: false }),
+          json: async () => ({ reservation: updated, emailed: false }),
         };
       }
       if (url.includes("/lock"))
         return { ok: true, json: async () => ({ locked: true }) };
-      return unauthorized
-        ? {
-            ok: false,
-            status: 401,
-            json: async () => ({ error: "Sign in to continue" }),
-          }
-        : {
-            ok: true,
-            json: async () => ({
-              reservations: [reservation],
-              visitSummaries: { [reservation.id]: { completedVisits: visits, lastVisit: visits ? "2026-10-01" : null, matchedBy: reservation.email ? "email" : null } },
-              settings: DEFAULT_SETTINGS,
-              manager: false,
-              local: true,
-            }),
-          };
+      return {
+        ok: true,
+        json: async () => ({
+          reservations: [reservation, ...waiting],
+          visitSummaries: { [reservation.id]: { completedVisits: visits, lastVisit: visits ? "2026-10-01" : null, matchedBy: reservation.email ? "email" : null } },
+          settings: DEFAULT_SETTINGS,
+          manager: false,
+          local: true,
+        }),
+      };
     }),
   );
 });
@@ -120,7 +124,9 @@ it("removes displayed guest data when staff authorization expires", async () => 
   await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ });
   unauthorized = true;
   fireEvent.click(screen.getByRole("button", { name: "Refresh reservations" }));
-  await screen.findByText("Sign in to continue");
+  expect(await screen.findByRole("link", { name: "Sign in to continue" })).toHaveAttribute("href", `/staff/login?date=${reservation.date}`);
+  expect(screen.queryByText("Covers")).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: /floor plan/ })).not.toBeInTheDocument();
   expect(screen.queryByText("Private Guest")).not.toBeInTheDocument();
   expect(screen.queryByText("private@example.com")).not.toBeInTheDocument();
 });
@@ -233,4 +239,58 @@ it("does not label guests with no contact details as first-time visitors", async
   fireEvent.click(await screen.findByRole('button', { name: /^6:00 PM.*Private Guest/ }));
   expect(screen.getByText('Visit history unavailable')).toBeVisible();
   expect(screen.queryByText('No prior completed visits')).not.toBeInTheDocument();
+});
+
+it.each(["List", "Floor plan", "Timeline"])("opens the waitlist from %s and restores the reservation view after seating", async (view) => {
+  const first = { ...reservation, id: "wait-1", name: "First Waiting Party", tableId: null, status: "waitlisted", createdAt: "2026-01-01T12:00:00Z" } satisfies Reservation;
+  const second = { ...first, id: "wait-2", name: "Second Waiting Party", createdAt: "2026-01-01T12:05:00Z" };
+  waiting = [second, first];
+  render(<StaffDesk local />);
+  fireEvent.click(await screen.findByRole("button", { name: view }));
+  fireEvent.click(screen.getByRole("button", { name: "Waitlist" }));
+  const nextParty = screen.getByRole("button", { name: /First Waiting Party.*Next party/ });
+  expect(screen.getByRole("button", { name: /Second Waiting Party/ })).toBeVisible();
+  fireEvent.click(nextParty);
+  fireEvent.click(screen.getByRole("button", { name: "Choose table & seat" }));
+  fireEvent.click(screen.getByRole("button", { name: /Table 12, 2 seats/ }));
+  await screen.findByRole("button", { name: /Second Waiting Party.*Next party/ });
+  expect(mutations).toEqual([expect.objectContaining({ id: first.id, tableId: "12", status: "seated" })]);
+  fireEvent.click(screen.getByRole("button", { name: "Reservations" }));
+  expect(screen.getByRole("button", { name: view })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("hides the guest and returns to the embedded desk date when a save loses access", async () => {
+  const date = addDays(reservation.date, 3);
+  render(
+    <OpenResPathsProvider paths={{ api: "/api/openres/demo", staff: "/admin/openres" }}>
+      <StaffDesk initialDate={date} signInPath={null} />
+    </OpenResPathsProvider>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ }));
+  expect(screen.getByLabelText("Service date")).toHaveValue(date);
+  let finishRefresh!: (response: Response) => void;
+  vi.mocked(fetch).mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh reservations" }));
+  unauthorized = true;
+  fireEvent.click(screen.getByRole("button", { name: "Mark arrived" }));
+  const recovery = await screen.findByRole("link", { name: "Sign in to continue" });
+  expect(recovery).toHaveAttribute("href", `/admin/openres?date=${date}`);
+  await act(async () => finishRefresh(Response.json({ reservations: [reservation], settings: DEFAULT_SETTINGS })));
+  expect(screen.queryByRole("heading", { name: "Private Guest" })).not.toBeInTheDocument();
+  expect(screen.queryByText("private@example.com")).not.toBeInTheDocument();
+});
+
+it("shows a retry after a network failure and waits for authorized data before rendering the floor", async () => {
+  const request = vi.mocked(fetch);
+  let fail!: (error: Error) => void;
+  request.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+  render(<StaffDesk />);
+  expect(screen.getByText("Loading the reservation desk…")).toBeVisible();
+  expect(screen.queryByText("Covers")).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: /floor plan/ })).not.toBeInTheDocument();
+  await act(async () => fail(new Error("Unable to connect")));
+  expect(screen.getByText("Unable to connect")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Sign in to continue" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry loading desk" }));
+  expect(await screen.findByRole("group", { name: /floor plan/ })).toBeVisible();
 });

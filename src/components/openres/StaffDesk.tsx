@@ -30,6 +30,7 @@ import {
   AREAS,
   dateLabel,
   DEFAULT_SETTINGS,
+  dateSchema,
   editedMatchPreference,
   matchLabel,
   matchRequestValue,
@@ -81,6 +82,7 @@ function NewReservation({
   waitlist,
   onClose,
   onSaved,
+  onError,
   initialSource = "phone",
   tableId,
 }: {
@@ -88,6 +90,7 @@ function NewReservation({
   waitlist: boolean;
   onClose: () => void;
   onSaved: (reservation: Reservation) => void;
+  onError: (error: unknown) => void;
   initialSource?: "phone" | "walk_in";
   tableId?: string;
 }) {
@@ -131,6 +134,7 @@ function NewReservation({
       onSaved(result.reservation);
       onClose();
     } catch (e) {
+      onError(e);
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -354,11 +358,19 @@ function ReservationEditor({
     </Modal>
   );
 }
-export function StaffDesk({ local = false }: { local?: boolean }) {
+export function StaffDesk({
+  local = false,
+  initialDate,
+  signInPath = "/staff/login",
+}: {
+  local?: boolean;
+  initialDate?: string;
+  signInPath?: string | null;
+}) {
   const paths = usePaths();
-  const [date, setDate] = useState(() => venueNow().date);
+  const [date, setDate] = useState(() => initialDate ?? venueNow().date);
   const [tab, setTab] = useState<Tab>("reservations");
-  const [view, setView] = useState<View>("floor");
+  const [reservationView, setView] = useState<View>("floor");
   const [data, setData] = useState<DeskData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -370,7 +382,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
   const [newSource, setNewSource] = useState<"phone" | "walk_in">("phone");
   const [newTable, setNewTable] = useState<string | undefined>();
   const [assigning, setAssigning] = useState(false);
-  const [privacyPaused, setPrivacyPaused] = useState(false);
+  const [curtain, setCurtain] = useState<"private" | "expired" | "forbidden" | null>(null);
   const hidden = useRef(false);
   const [editOpen, setEditOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -383,9 +395,14 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
   const [confirmation, setConfirmation] = useState<Status | null>(null);
   const generation = useRef(0);
   const serviceGeneration = useRef(0);
-  function resetServiceSelection() {
-    serviceGeneration.current++;
-    generation.current++;
+  const [service, setService] = useState(0);
+  const view = assigning ? "floor" : tab === "waitlist" ? "list" : reservationView;
+  const guestBook = tab === "guests";
+  const deskHref = `${paths.staff}?date=${date}`;
+  const signInHref = signInPath ? `${signInPath}?date=${date}` : deskHref;
+  const resetServiceSelection = useCallback((invalidateLoad = true) => {
+    setService(++serviceGeneration.current);
+    if (invalidateLoad) generation.current++;
     setSelectedId(null);
     setTableFilter(null);
     setAssigning(false);
@@ -393,29 +410,52 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
     setEditOpen(false);
     setNewOpen(false);
     setGuest(null);
+    setErasing(false);
     setSearch("");
     setError("");
     setNotice("");
-  }
+  }, []);
   function changeDate(nextDate: string) {
-    if (nextDate === date) return;
+    if (nextDate === date || !dateSchema.safeParse(nextDate).success) return;
     resetServiceSelection();
+    setData(null);
+    setLoading(true);
     setDate(nextDate);
+    const url = new URL(window.location.href);
+    url.searchParams.set("date", nextDate);
+    window.history.replaceState(null, "", url);
   }
   function changeTab(nextTab: Tab) {
     if (nextTab === tab) return;
-    resetServiceSelection();
+    const changesProjection = (nextTab === "guests") !== guestBook;
+    resetServiceSelection(changesProjection);
+    if (changesProjection) {
+      setData(null);
+      setLoading(true);
+    }
     setTab(nextTab);
   }
+  const hideDesk = useCallback((reason: "private" | "expired" | "forbidden") => {
+    hidden.current = true;
+    resetServiceSelection();
+    setData(null);
+    setCurtain(reason);
+  }, [resetServiceSelection]);
+  const checkAccessError = useCallback((error: unknown) => {
+    const status = (error as { status?: number }).status;
+    if (status === 401 || status === 403) {
+      hideDesk(status === 401 ? "expired" : "forbidden");
+      return true;
+    }
+    return false;
+  }, [hideDesk]);
   const load = useCallback(
-    async (quiet = false) => {
+    () => {
       if (hidden.current) return;
       const current = ++generation.current;
-      if (!quiet) setLoading(true);
-      try {
-        const result = await api<DeskData>(
-          `${paths.api}/desk?date=${date}${tab === "guests" ? "&view=guests" : ""}`,
-        );
+      return api<DeskData>(
+        `${paths.api}/desk?date=${date}${guestBook ? "&view=guests" : ""}`,
+      ).then((result) => {
         if (
           current === generation.current &&
           !hidden.current &&
@@ -424,68 +464,55 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
           setData(result);
           setError("");
         }
-      } catch (e) {
-        if (current === generation.current) {
-          setError((e as Error).message);
-          if (
-            (e as { status?: number }).status === 401 ||
-            (e as { status?: number }).status === 403
-          ) {
-            setData(null);
-            setSelectedId(null);
-            setGuest(null);
-          }
-        }
-      } finally {
+      }).catch((error: Error) => {
+        if (current !== generation.current || checkAccessError(error)) return;
+        resetServiceSelection();
+        setData(null);
+        setLoading(false);
+        setError(error.message);
+      }).finally(() => {
         if (current === generation.current) setLoading(false);
-      }
+      });
     },
-    [date, tab, paths.api],
+    [date, guestBook, paths.api, checkAccessError, resetServiceSelection],
   );
+  function refresh() {
+    setLoading(true);
+    void load();
+  }
+  function handleMutationError(error: unknown, service: number) {
+    if (service !== serviceGeneration.current || hidden.current) return;
+    const status = (error as { status?: number }).status;
+    if (status === 401) hideDesk("expired");
+    else if (status === 403) void load();
+    setError((error as Error).message);
+  }
   useEffect(() => {
     const requestGeneration = generation;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Remove previous-service guest data before the new service fetch starts.
-    setData(null);
     void load();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible" && tab !== "guests")
-        void load(true);
+      if (document.visibilityState === "visible" && !guestBook)
+        void load();
     }, 15000);
     return () => {
       clearInterval(timer);
       requestGeneration.current++;
     };
-  }, [load, tab]);
+  }, [load, guestBook]);
   useEffect(() => {
     const hide = () => {
-      if (document.visibilityState !== "hidden") return;
-      hidden.current = true;
-      generation.current++;
-      setData(null);
-      setSelectedId(null);
-      setGuest(null);
-      setSearch("");
-      setNewOpen(false);
-      setEditOpen(false);
-      setPrivacyPaused(true);
+      if (document.visibilityState === "hidden" && !hidden.current) hideDesk("private");
     };
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
-  }, []);
+  }, [hideDesk]);
   async function lockDesk() {
-    hidden.current = true;
-    generation.current++;
-    setData(null);
-    setSelectedId(null);
-    setGuest(null);
-    setSearch("");
-    setPrivacyPaused(true);
-    setError("");
+    hideDesk("private");
     try {
       await api(`${paths.api}/lock`, { method: "POST", body: "{}" });
     } catch {
       setError(
-        "Guest details are hidden. The server could not confirm the lock; close this tab if leaving the device.",
+        "Guest details are hidden. The server could not confirm the lock. Close this tab if leaving the device.",
       );
     }
   }
@@ -501,25 +528,25 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
   const active = reservations.filter((r) =>
     ["confirmed", "arrived", "seated"].includes(r.status),
   );
-  const filtered = reservations
+  const waiting = reservations
+    .filter((r) => r.status === "waitlisted")
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const parties = tab === "waitlist"
+    ? waiting
+    : [...reservations].sort((a, b) => a.time.localeCompare(b.time));
+  const filtered = parties
     .filter(
       (r) =>
-        (tab === "waitlist"
-          ? r.status === "waitlisted"
-          : status === "active"
+        (tab === "waitlist" ||
+          (status === "active"
             ? ["confirmed", "arrived", "seated"].includes(r.status)
             : status === "all"
               ? r.status !== "waitlisted"
-              : r.status === status) &&
-        (view === "floor" || !tableFilter || r.tableId === tableFilter) &&
+              : r.status === status)) &&
+        (tab === "waitlist" || view === "floor" || !tableFilter || r.tableId === tableFilter) &&
         `${r.name} ${r.email} ${r.phone}`
           .toLowerCase()
           .includes(search.toLowerCase()),
-    )
-    .sort((a, b) =>
-      tab === "waitlist"
-        ? a.createdAt.localeCompare(b.createdAt)
-        : a.time.localeCompare(b.time),
     );
   /** Guest book only: show the guests who booked with this team. */
   const [teamFilter, setTeamFilter] = useState<string | null>(null);
@@ -539,16 +566,18 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
   /** Manager only: remove one guest's details from every retained visit. The server checks the role. */
   async function eraseGuest(id: string) {
     if (busy) return;
+    const service = serviceGeneration.current;
     setBusy(true);
     setError("");
     try {
       const result = await api<{ erased: number }>(`${paths.api}/retention`, { method: "POST", body: JSON.stringify({ action: "erase", id }) });
+      if (service !== serviceGeneration.current || hidden.current) return;
       setGuest(null);
       setErasing(false);
       setNotice(`Guest details removed from ${result.erased} ${result.erased === 1 ? "visit" : "visits"}.`);
-      void load(true);
+      void load();
     } catch (e) {
-      setError((e as Error).message);
+      handleMutationError(e, service);
     } finally {
       setBusy(false);
     }
@@ -585,10 +614,10 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
       setNotice("Reservation updated.");
       setConfirmation(null);
       setAssigning(false);
-      await load(true);
+      await load();
       return true;
     } catch (e) {
-      if (service === serviceGeneration.current && !hidden.current) setError((e as Error).message);
+      handleMutationError(e, service);
       return false;
     } finally {
       setBusy(false);
@@ -607,7 +636,9 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
     if (assigning && selected) {
       await update({
         tableId: id,
-        ...(selected.status === "waitlisted" ? { status: "seated" } : {}),
+        ...(selected.status === "waitlisted"
+          ? { status: date === venueNow().date ? "seated" : "confirmed" }
+          : {}),
       });
       return;
     }
@@ -623,26 +654,25 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
       ? [{ id: "settings" as Tab, label: "Settings", icon: Settings2 }]
       : []),
   ];
-  if (privacyPaused)
+  if (curtain)
     return (
       <main
         className={`${styles.desk} ${styles.privacyCurtain}`}
         data-openres-private
       >
         <LockKeyhole size={28} />
-        <h1>Guest details hidden</h1>
+        <h1>{curtain === "private" ? "Guest details hidden" : curtain === "expired" ? "Staff access expired" : "Staff access required"}</h1>
         <p>
-          {local
-            ? "Local preview"
-            : "Open the desk to check your staff access again."}
+          {curtain === "private"
+            ? "Open the desk to check your staff access again."
+            : curtain === "forbidden"
+              ? "Open the desk to check your current permissions."
+              : "Sign in again to see reservations."}
         </p>
         <ErrorMessage error={error} />
-        <button
-          className={styles.primaryButton}
-          onClick={() => window.location.reload()}
-        >
-          Open desk
-        </button>
+        <a className={styles.primaryButton} href={curtain === "expired" ? signInHref : deskHref}>
+          {curtain === "expired" ? "Sign in to continue" : "Open desk"}
+        </a>
       </main>
     );
   return (
@@ -710,7 +740,14 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
               </button>
             </p>
           )}
-          {tab !== "settings" && (
+          {!data && (
+            <section aria-busy={loading}>
+              {loading ? <p role="status">Loading the reservation desk…</p> : (
+                <button className={styles.secondaryButton} onClick={refresh}>Retry loading desk</button>
+              )}
+            </section>
+          )}
+          {data && tab !== "settings" && (
             <>
               <div className={styles.toolbar}>
                 {tab !== "guests" && (
@@ -764,7 +801,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                 </label>
                 <button
                   className={styles.iconButton}
-                  onClick={() => load()}
+                  onClick={refresh}
                   aria-label="Refresh reservations"
                   disabled={loading}
                 >
@@ -803,10 +840,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                   <div>
                     <span>Waiting</span>
                     <strong>
-                      {
-                        reservations.filter((r) => r.status === "waitlisted")
-                          .length
-                      }
+                      {waiting.length}
                     </strong>
                   </div>
                 </div>
@@ -814,7 +848,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
               {tab === "reservations" && <SupporterTally reservations={reservations} />}
               {tab === "guests" ? (
                 <>
-                <SupporterPanel filter={teamFilter} onFilter={setTeamFilter} />
+                <SupporterPanel filter={teamFilter} onFilter={setTeamFilter} onLoadError={checkAccessError} />
                 <div className={styles.guestBook}>
                   {loading ? (
                     <p className={styles.empty}>Loading guest history…</p>
@@ -857,7 +891,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
               ) : (
                 <>
                   <div className={styles.viewToolbar}>
-                    <div className={styles.segmented}>
+                    {tab === "reservations" && <div className={styles.segmented}>
                       {(
                         [
                           { id: "list", icon: List, label: "List" },
@@ -872,13 +906,16 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                         <button
                           key={v.id}
                           aria-pressed={view === v.id}
-                          onClick={() => setView(v.id)}
+                          onClick={() => {
+                            setAssigning(false);
+                            setView(v.id);
+                          }}
                         >
                           <v.icon size={15} />
                           {v.label}
                         </button>
                       ))}
-                    </div>
+                    </div>}
                     <div className={styles.filterActions}>
                       {tab !== "waitlist" && (
                         <select
@@ -915,7 +952,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                       )}
                     </div>
                   </div>
-                  {tableFilter && (
+                  {tab === "reservations" && tableFilter && (
                     <button
                       className={styles.clearFilter}
                       onClick={() => setTableFilter(null)}
@@ -935,11 +972,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                             <span>TABLE</span>
                             <span>STATUS</span>
                           </div>
-                          {loading && !data ? (
-                            <div className={styles.empty}>
-                              Loading the reservation book…
-                            </div>
-                          ) : filtered.length === 0 ? (
+                          {filtered.length === 0 ? (
                             <div className={styles.empty}>
                               <CalendarDays size={28} />
                               <h3>
@@ -973,6 +1006,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                                 <span>
                                   <strong>
                                     {r.name}
+                                    {tab === "waitlist" && waiting[0]?.id === r.id && <span className={styles.returning}>Next party</span>}
                                     {!!data?.visitSummaries?.[r.id]?.completedVisits && <span className={styles.returning}>Returning · {data.visitSummaries[r.id].completedVisits} prior visits</span>}
                                     {r.occasion && <em>{r.occasion}</em>}
                                     {r.payment && ["pending", "paid"].includes(r.payment.status) && <span className={styles.returning}>Deposit {r.payment.status === "paid" ? "paid" : "not yet paid"}</span>}
@@ -1182,15 +1216,19 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                               disabled={busy}
                               className={styles.secondaryButton}
                               onClick={() => {
-                                setView("floor");
-                                setFloorTime(["seated", "waitlisted"].includes(selected.status) ? timeString(venueNow().minutes) : selected.time);
+                                const now = venueNow();
+                                setFloorTime(
+                                  selected.date === now.date && ["seated", "waitlisted"].includes(selected.status)
+                                    ? timeString(now.minutes)
+                                    : selected.time,
+                                );
                                 setAssigning(true);
                               }}
                             >
                               {selected.status === "seated"
                                 ? "Move to another table"
                                 : selected.status === "waitlisted"
-                                  ? "Choose table & seat"
+                                  ? date === venueNow().date ? "Choose table & seat" : "Choose table & confirm"
                                   : "Choose table on floor"}
                             </button>
                           )}
@@ -1337,7 +1375,10 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
             <SettingsPanel
               key={date}
               initial={data.settings}
-              onSaved={() => load(true)}
+              onSaved={() => {
+                if (service === serviceGeneration.current) void load();
+              }}
+              onError={(e) => handleMutationError(e, service)}
             />
           )}
           <footer className={styles.deskFooter}>
@@ -1356,11 +1397,15 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
           initialSource={newSource}
           tableId={newTable}
           waitlist={tab === "waitlist"}
-          onClose={() => setNewOpen(false)}
+          onClose={() => {
+            if (service === serviceGeneration.current) setNewOpen(false);
+          }}
+          onError={(e) => handleMutationError(e, service)}
           onSaved={(saved) => {
+            if (service !== serviceGeneration.current || hidden.current) return;
             changeDate(saved.date);
             setNotice(saved.status === "seated" ? "Walk-in seated." : "Guest added to the book.");
-            if (saved.date === date) void load(true);
+            if (saved.date === date) void load();
           }}
         />
       )}
