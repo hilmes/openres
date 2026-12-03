@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -11,7 +12,6 @@ import {
 } from "react";
 import {
   ArrowDownToLine,
-  Box,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -102,7 +102,6 @@ const deskViews = [
   { id: "list", icon: List, label: "List" },
   { id: "floor", icon: LayoutGrid, label: "Floor plan" },
   { id: "timeline", icon: Clock3, label: "Timeline" },
-  { id: "room", icon: Box, label: "3D room" },
 ] as const;
 function NewReservation({
   date,
@@ -395,6 +394,8 @@ export function StaffDesk({ local = false, hasRoomModel = false }: { local?: boo
   const [date, setDate] = useState(() => venueNow().date);
   const [tab, setTab] = useState<Tab>("reservations");
   const [view, setView] = useState<View>("floor");
+  const floorActionId = useId();
+  const floorAction = view === "floor" ? "Show 3D room" : "Show 2D floor plan";
   const [data, setData] = useState<DeskData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -901,20 +902,29 @@ export function StaffDesk({ local = false, hasRoomModel = false }: { local?: boo
                 <>
                   <div className={styles.viewToolbar}>
                     <div className={styles.segmented}>
-                      {deskViews.filter(v => v.id !== "room" || hasRoomModel).map((v) => (
-                        <button
-                          key={v.id}
-                          aria-pressed={view === v.id}
-                          onClick={() => {
-                            if (v.id === "room") setAssigning(false);
-                            setView(v.id);
-                          }}
-                        >
-                          <v.icon size={15} />
-                          {v.label}
-                        </button>
-                      ))}
+                      {deskViews.map(({ id, icon: Icon, label }) => {
+                        const isFloorToggle = id === "floor" && hasRoomModel;
+                        const floorMode = view === "room" ? "3D" : "2D";
+                        return (
+                          <button
+                            key={id}
+                            aria-label={isFloorToggle ? label : undefined}
+                            aria-pressed={view === id || (isFloorToggle && view === "room")}
+                            aria-describedby={isFloorToggle ? floorActionId : undefined}
+                            title={isFloorToggle ? floorAction : undefined}
+                            onClick={() => {
+                              if (isFloorToggle && view === "floor") setAssigning(false);
+                              setView(current => isFloorToggle && current === "floor" ? "room" : id);
+                            }}
+                          >
+                            <Icon size={15} aria-hidden />
+                            {label}
+                            {isFloorToggle && <span aria-hidden>{floorMode}</span>}
+                          </button>
+                        );
+                      })}
                     </div>
+                    {hasRoomModel && <span id={floorActionId} hidden>{floorAction}</span>}
                     <div className={styles.filterActions}>
                       {tab !== "waitlist" && view !== "room" && (
                         <select

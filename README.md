@@ -68,7 +68,7 @@ Ordinary reservations go straight to date, party size and time. Sports-oriented 
 
 Place a self-contained, Y-up GLB of the room at `.openres/staff-room.glb` in the app's working directory. For a separate asset volume, set `OPENRES_STAFF_ROOM_MODEL` to the file's absolute path. Keep the model outside `public/` and Git. A packaged installation needs access to the file at runtime.
 
-Run `npm run demo`, open the [staff desk](http://127.0.0.1:4020/staff), and select **3D room** in the view toolbar. Drag to orbit and use the zoom controls to inspect the layout. Return to **Floor plan** to see booking status or assign a table.
+Run `npm run demo` and open the [staff desk](http://127.0.0.1:4020/staff). The desk starts on the 2D seating plan. Tap **Floor plan** to see the 3D room, then drag to orbit or pinch to zoom. Tap **Floor plan** again to return to table availability and assignments. From **List** or **Timeline**, the first tap opens the 2D plan.
 
 The model is a visual reference. The seating plan uses the table IDs and capacities in the venue configuration. The local preview and signed-in staff can open the model. The resetting public demo omits it.
 

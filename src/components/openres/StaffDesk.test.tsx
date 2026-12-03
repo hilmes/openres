@@ -102,7 +102,12 @@ it("opens with the real floor beside the guest list and assigns a table by touch
   expect(
     screen.queryByRole("button", { name: "Guest book" }),
   ).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "3D room" })).not.toBeInTheDocument();
+  const floor = screen.getByRole("button", { name: "Floor plan", pressed: true });
+  expect(floor).toHaveTextContent(/^Floor plan$/);
+  fireEvent.click(floor);
+  fireEvent.click(floor);
+  expect(screen.getByLabelText("Floor plan time")).toBeVisible();
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/\/room-model$/), expect.anything());
   fireEvent.click(screen.getByRole("button", { name: /^6:00 PM.*Private Guest/ }));
   fireEvent.click(
     screen.getByRole("button", { name: "Choose table on floor" }),
@@ -129,8 +134,13 @@ it("opens the configured room read-only and returns to an assignable floor if th
   const party = await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ });
   fireEvent.click(party);
   fireEvent.click(screen.getByRole("button", { name: "Choose table on floor" }));
-  fireEvent.click(screen.getByRole("button", { name: "3D room" }));
-  expect(screen.getByRole("button", { name: "3D room", pressed: true })).toBeVisible();
+  const floor = screen.getByRole("button", { name: "Floor plan", pressed: true });
+  expect(floor).toHaveTextContent("2D");
+  expect(floor).toHaveAccessibleDescription("Show 3D room");
+  fireEvent.click(floor);
+  expect(screen.getByRole("button", { name: "Floor plan", pressed: true })).toBe(floor);
+  expect(floor).toHaveTextContent("3D");
+  expect(floor).toHaveAccessibleDescription("Show 2D floor plan");
   expect(screen.queryByLabelText("Floor plan time")).not.toBeInTheDocument();
   expect(screen.queryByText("Guest details")).not.toBeInTheDocument();
   expect(await screen.findByRole("alert")).toHaveTextContent("The room model could not be displayed.");
@@ -140,6 +150,31 @@ it("opens the configured room read-only and returns to an assignable floor if th
   expect(screen.getByLabelText("Floor plan time")).toBeVisible();
   expect(screen.getByRole("button", { name: "Choose table on floor" })).toBeVisible();
   expect(mutations).toHaveLength(0);
+});
+
+it("opens 2D from List or Timeline and alternates on consecutive floor plan clicks", async () => {
+  render(<StaffDesk local hasRoomModel />);
+  await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ });
+  const floor = screen.getByRole("button", { name: "Floor plan", pressed: true });
+
+  for (const otherView of ["List", "Timeline"]) {
+    fireEvent.click(screen.getByRole("button", { name: otherView }));
+    expect(floor).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(floor);
+    expect(screen.getByLabelText("Floor plan time")).toBeVisible();
+    expect(floor).toHaveTextContent("2D");
+  }
+
+  act(() => {
+    fireEvent.click(floor);
+    fireEvent.click(floor);
+    fireEvent.click(floor);
+  });
+  expect(floor).toHaveTextContent("3D");
+  expect(floor).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(floor);
+  expect(screen.getByLabelText("Floor plan time")).toBeVisible();
+  expect(floor).toHaveTextContent("2D");
 });
 it("removes displayed guest data when staff authorization expires", async () => {
   render(<StaffDesk local />);
