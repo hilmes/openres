@@ -31,11 +31,13 @@ export function Modal({
   children,
   onClose,
   busy = false,
+  restoreFocus,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   busy?: boolean;
+  restoreFocus?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -45,6 +47,12 @@ export function Modal({
       dialog?.close();
     };
   }, []);
+  function dismiss() {
+    if (busy) return;
+    ref.current?.close();
+    restoreFocus?.();
+    onClose();
+  }
   return (
     <dialog
       ref={ref}
@@ -52,7 +60,7 @@ export function Modal({
       onCancel={(event) => {
         // React owns dismissal; native Escape must not hide an in-flight save.
         event.preventDefault();
-        if (!busy) onClose();
+        dismiss();
       }}
       aria-busy={busy}
       aria-label={title}
@@ -63,7 +71,7 @@ export function Modal({
           className={styles.iconButton}
           aria-label="Close dialog"
           disabled={busy}
-          onClick={onClose}
+          onClick={dismiss}
         >
           <X size={20} />
         </button>

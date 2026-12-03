@@ -1,6 +1,6 @@
 "use client";
 import { venue } from "@/config/venue";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, CalendarDays, Check, MapPin } from "lucide-react";
 import {
   addDays,
@@ -22,7 +22,7 @@ import styles from "./openres.module.css";
 function paidNotice(emailed: boolean) {
   return emailed
     ? "Deposit paid. Your reservation is confirmed and we’ve emailed the details."
-    : "Deposit paid. Your reservation is confirmed. Email was not sent; keep this link for your records.";
+    : "Deposit paid. Your reservation is confirmed. Keep this private link for your records.";
 }
 export function ManagePage() {
   const paths = usePaths();
@@ -33,46 +33,80 @@ export function ManagePage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<"edit" | "cancel" | null>(null);
-  // The server says whether an unpaid deposit can still be paid here; the card form, once it is.
   const [payable, setPayable] = useState(false);
   const [paying, setPaying] = useState<{ clientSecret: string; amount: number; currency: string; expiresAt?: string } | null>(null);
-  const [loadedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(0);
+  const pendingRead = useRef<AbortController | null>(null);
+  const mutating = useRef(false);
+  const refresh = useCallback(async (id: string, token: string) => {
+    setNow(Date.now());
+    if (mutating.current) return;
+    pendingRead.current?.abort();
+    const controller = new AbortController();
+    pendingRead.current = controller;
+    try {
+      const data = await api<{ reservation: GuestReservation; depositPayable?: boolean }>(`${paths.api}/reservations/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setNow(Date.now());
+      setReservation(data.reservation);
+      setPayable(!!data.depositPayable);
+      if (!data.depositPayable) setPaying(null);
+    } catch (e) {
+      if (!controller.signal.aborted) setError((e as Error).message);
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [paths.api]);
   useEffect(() => {
     const [id, token] = window.location.hash.slice(1).split(".");
     if (!id || !token) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- The private URL fragment is only available after the browser mounts.
-      setError(
-        "Open the complete private link from your reservation confirmation.",
-      );
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- The private link fragment is only available after mount.
+      setError("Open the complete private link from your reservation confirmation.");
       setLoading(false);
       return;
     }
     setKey({ id, token });
-    const controller = new AbortController();
-    api<{ reservation: GuestReservation; depositPayable?: boolean }>(
-      `${paths.api}/reservations/${id}`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      },
-    )
-      .then((data) => {
-        setReservation(data.reservation);
-        setPayable(!!data.depositPayable);
-      })
-      .catch((e) => {
-        if (!controller.signal.aborted) setError(e.message);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [paths.api]);
-  async function update(changes: Record<string, unknown>) {
-    if (!reservation || busy) return;
+    const read = () => void refresh(id, token);
+    const visible = () => {
+      if (document.visibilityState === "visible") read();
+    };
+    read();
+    window.addEventListener("focus", read);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      pendingRead.current?.abort();
+      window.removeEventListener("focus", read);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [refresh]);
+  const offerDeadline = Date.parse(reservation?.offer?.expiresAt || "");
+  const payDeadline = Date.parse(reservation?.payment?.expiresAt || "");
+  const deadline = reservation?.status === "waitlisted" ? offerDeadline
+    : reservation?.status === "confirmed" && reservation.payment?.status === "pending" ? payDeadline : NaN;
+  useEffect(() => {
+    if (!key.id || !Number.isFinite(deadline)) return;
+    const timer = window.setTimeout(() => void refresh(key.id, key.token), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [deadline, key, refresh]);
+  function beginMutation() {
+    if (mutating.current) return false;
+    mutating.current = true;
+    pendingRead.current?.abort();
     setBusy(true);
     setError("");
     setNotice("");
+    return true;
+  }
+  function endMutation() {
+    mutating.current = false;
+    setBusy(false);
+    setNow(Date.now());
+  }
+  async function update(changes: Record<string, unknown>) {
+    if (!reservation || !beginMutation()) return;
     try {
       const data = await api<{
         reservation: GuestReservation;
@@ -91,67 +125,35 @@ export function ManagePage() {
       );
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      setBusy(false);
+      endMutation();
+      if (changes.status === "confirmed") void refresh(key.id, key.token);
+      return;
     }
+    endMutation();
   }
-  /** After a refusal that changed the booking (time ran out, money refunded): show it as it now stands. */
-  async function refresh() {
-    setPaying(null);
-    setPayable(false);
-    const fresh = await api<{ reservation: GuestReservation; depositPayable?: boolean }>(`${paths.api}/reservations/${key.id}`, { headers: { Authorization: `Bearer ${key.token}` } }).catch(() => null);
-    if (fresh) {
-      setReservation(fresh.reservation);
-      setPayable(!!fresh.depositPayable);
+  async function deposit(resume: boolean) {
+    if (resume && Date.now() >= payDeadline) {
+      void refresh(key.id, key.token);
+      return;
     }
-  }
-  /** Ask for the unfinished payment back. If it went through meanwhile, the booking is simply confirmed. */
-  async function resumeDeposit() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+    if (!beginMutation()) return;
     try {
       const data = await api<{ reservation: GuestReservation; emailed: boolean; payment?: NonNullable<typeof paying> }>(`${paths.api}/reservations/${key.id}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${key.token}` },
-        body: JSON.stringify({ resume: true }),
+        body: JSON.stringify(resume ? { resume: true } : {}),
       });
       setReservation(data.reservation);
-      if (data.payment) setPaying(data.payment);
-      else {
-        setPayable(false);
-        if (data.reservation.payment?.status === "paid") setNotice(paidNotice(data.emailed));
-      }
+      setPaying(data.payment ?? null);
+      if (!data.payment) setPayable(false);
+      if (data.reservation.status === "confirmed" && data.reservation.payment?.status === "paid") setNotice(paidNotice(data.emailed));
     } catch (e) {
       setError((e as Error).message);
-      // The time ran out or the provider cannot resume.
-      if ((e as { status?: number }).status === 409) await refresh();
-    } finally {
-      setBusy(false);
+      endMutation();
+      if ((e as { status?: number }).status === 409) void refresh(key.id, key.token);
+      return;
     }
-  }
-  /** The provider's form finished. The server asks the provider before confirming anything. */
-  async function depositPaid() {
-    setBusy(true);
-    setError("");
-    try {
-      const data = await api<{ reservation: GuestReservation; emailed: boolean }>(`${paths.api}/reservations/${key.id}`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${key.token}` },
-        body: "{}",
-      });
-      setReservation(data.reservation);
-      setPaying(null);
-      setPayable(false);
-      setNotice(paidNotice(data.emailed));
-    } catch (e) {
-      setError((e as Error).message);
-      // The money arrived after the table was released and has been refunded.
-      if ((e as { status?: number }).status === 409) await refresh();
-    } finally {
-      setBusy(false);
-    }
+    endMutation();
   }
   function edit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -169,12 +171,16 @@ export function ManagePage() {
       ...(form.has("side") ? { teamUpdates: form.get("teamUpdates") === "on" } : {}),
     });
   }
-  // Shown only while the hold is live; the server decides again when the guest confirms.
-  const offerUntil = reservation?.offer && Date.parse(reservation.offer.expiresAt) > loadedAt
-    ? new Date(reservation.offer.expiresAt).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })
+  const clock = (iso: string) => new Date(iso).toLocaleTimeString(venue.locale, {
+    hour: "numeric", minute: "2-digit", timeZone: venue.timeZone, timeZoneName: "short",
+  });
+  const offerUntil = reservation?.offer && offerDeadline > now ? clock(reservation.offer.expiresAt) : "";
+  const pendingDeposit = reservation?.payment?.status === "pending";
+  const expiredUnpaid = reservation?.status === "cancelled" &&
+    reservation.payment?.status === "void" && !!reservation.payment.expiresAt;
+  const payUntil = pendingDeposit && reservation.status === "confirmed" && reservation.payment?.expiresAt && payDeadline > now
+    ? clock(reservation.payment.expiresAt)
     : "";
-  const clock = (iso?: string) => (iso ? new Date(iso).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone }) : "");
-  const payUntil = payable ? clock(reservation?.payment?.expiresAt) : "";
   return (
     <div className={styles.guest} data-openres-private>
       <header className={styles.guestHeader}>
@@ -186,12 +192,12 @@ export function ManagePage() {
       <main className={styles.manage}>
         <span className={styles.eyebrow}>YOUR RESERVATION</span>
         <h1>Your reservation</h1>
-        <ErrorMessage error={dialog || paying ? "" : error} />
+        <ErrorMessage error={dialog || (paying && payUntil) ? "" : error} />
         {loading && <p>Finding your reservation…</p>}
         {reservation && (
           <div className={styles.manageCard}>
             <span className={styles.status} data-status={reservation.status}>
-              {STATUS_LABEL[reservation.status]}
+              {pendingDeposit && reservation.status === "confirmed" ? "Deposit pending" : STATUS_LABEL[reservation.status]}
             </span>
             <h2>{reservation.name}</h2>
             <p className={styles.manageDate}>
@@ -210,7 +216,10 @@ export function ManagePage() {
                 <span>
                   <strong>A table is ready for you.</strong> We are holding it until {offerUntil}. After that it goes to the next party.
                 </span>
-                <button className={styles.primaryButton} disabled={busy} onClick={() => update({ status: "confirmed" })}>
+                <button className={styles.primaryButton} disabled={busy} onClick={() => {
+                  if (Date.now() < offerDeadline) void update({ status: "confirmed" });
+                  else void refresh(key.id, key.token);
+                }}>
                   {busy ? "Confirming…" : "Confirm my table"}
                 </button>
               </div>
@@ -225,7 +234,9 @@ export function ManagePage() {
                 {({
                   pending: payUntil
                     ? `not paid yet. Your table is held until ${payUntil}; after that it is released.`
-                    : "not completed. This booking is released if it is not paid. Book again to pay.",
+                    : reservation.status === "cancelled"
+                      ? "Payment resolution is pending. Contact the venue for help."
+                      : "The payment deadline has passed. Check this page for the final status of your reservation.",
                   paid: `paid. It comes off your bill. Refunded if you cancel before ${new Date(reservation.payment.refundableUntil).toLocaleString(venue.locale, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: venue.timeZone })}.`,
                   applied: "applied to your bill.",
                   refunded: "refunded.",
@@ -234,12 +245,12 @@ export function ManagePage() {
                 })[reservation.payment.status]}
               </p>
             )}
-            {payUntil && reservation.payment?.status === "pending" && (
+            {payUntil && payable && (
               <div className={styles.success} role="status">
                 <span>
-                  <strong>Finish paying to keep this table.</strong> You have not been charged.
+                  <strong>Finish paying to keep this table.</strong>
                 </span>
-                <button className={styles.primaryButton} disabled={busy} onClick={() => void resumeDeposit()}>
+                <button className={styles.primaryButton} disabled={busy} onClick={() => void deposit(true)}>
                   {busy && !paying ? "Opening payment…" : "Pay the deposit"}
                 </button>
               </div>
@@ -250,18 +261,22 @@ export function ManagePage() {
                 <p>{reservation.notes}</p>
               </div>
             )}
+            {expiredUnpaid && <p>Your payment deadline passed and the table was released.</p>}
             <div className={styles.actions}>
+              {expiredUnpaid && <a href={paths.book} className={styles.primaryButton}>Find another table</a>}
               {["confirmed", "waitlisted"].includes(reservation.status) && (
                 <>
-                  <button
-                    className={styles.primaryButton}
-                    onClick={() => {
-                      setError("");
-                      setDialog("edit");
-                    }}
-                  >
-                    Change reservation
-                  </button>
+                  {!pendingDeposit && (
+                    <button
+                      className={styles.primaryButton}
+                      onClick={() => {
+                        setError("");
+                        setDialog("edit");
+                      }}
+                    >
+                      Change reservation
+                    </button>
+                  )}
                   <button
                     className={styles.secondaryButton}
                     onClick={() => {
@@ -273,7 +288,7 @@ export function ManagePage() {
                   </button>
                 </>
               )}
-              {["confirmed", "arrived"].includes(reservation.status) && (
+              {!pendingDeposit && ["confirmed", "arrived"].includes(reservation.status) && (
                 <button
                   className={styles.textButton}
                   onClick={() => downloadCalendar(reservation)}
@@ -297,16 +312,16 @@ export function ManagePage() {
             {notice}
           </p>
         )}
-        {paying && reservation && (
+        {paying && reservation && payUntil && (
           <Modal busy={busy} title="Pay your deposit" onClose={() => { if (!busy) setPaying(null); }}>
             <div className={styles.bookingForm}>
               <div className={styles.bookingSummary}>
                 <strong>{moneyLabel(paying.amount, paying.currency)} deposit</strong>
                 <span>{dateLabel(reservation.date)} · {timeLabel(reservation.time)} · {reservation.partySize} guests</span>
-                <small>Your table is held until {clock(paying.expiresAt)}. The deposit comes off your bill.</small>
+                <small>Your table is held until {payUntil}. The deposit comes off your bill.</small>
               </div>
               <ErrorMessage error={error} />
-              <PaymentSlot clientSecret={paying.clientSecret} amount={paying.amount} currency={paying.currency} onPaid={() => void depositPaid()} onError={setError}
+              <PaymentSlot clientSecret={paying.clientSecret} amount={paying.amount} currency={paying.currency} onPaid={() => void deposit(false)} onError={setError}
                 fallback={<p role="alert" className={styles.error}>Card payment is not set up here. Please contact the venue.</p>} />
             </div>
           </Modal>

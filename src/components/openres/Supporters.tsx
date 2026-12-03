@@ -32,7 +32,11 @@ type Team = { team: string; guests: number; contactable: number };
  * Manager's guest book: the teams guests have booked with. Choosing one filters the book;
  * the download holds only the guests who asked to hear about that team.
  */
-export function SupporterPanel({ filter, onFilter }: { filter: string | null; onFilter: (team: string | null) => void }) {
+export function SupporterPanel({ filter, onFilter, onLoadError }: {
+  filter: string | null;
+  onFilter: (team: string | null) => void;
+  onLoadError?: (error: unknown) => void;
+}) {
   const paths = usePaths();
   const [teams, setTeams] = useState<Team[]>([]);
   const [error, setError] = useState("");
@@ -43,10 +47,12 @@ export function SupporterPanel({ filter, onFilter }: { filter: string | null; on
         if (!abort.signal.aborted) setTeams(data.teams);
       })
       .catch((e) => {
-        if (!abort.signal.aborted) setError(e.message);
+        if (abort.signal.aborted) return;
+        onLoadError?.(e);
+        setError(e.message);
       });
     return () => abort.abort();
-  }, [paths.api]);
+  }, [paths.api, onLoadError]);
   if (error) return <p role="alert" className={styles.empty}>The supporter list is unavailable right now.</p>;
   if (!teams.length) return null;
   return (

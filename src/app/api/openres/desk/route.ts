@@ -28,7 +28,7 @@ export async function GET(request: Request) {
     const date = dateSchema.parse(params.get("date") || venueNow().date);
     await purgeIfDue();
     // Unpaid bookings past their time to pay are released here (after asking the provider).
-    if (params.get("view") !== "guests") await settleLapsedDeposits(date);
+    if (params.get("view") !== "guests") await settleLapsedDeposits(date, undefined, false, sendReservationEmail);
     // Lapsed waitlist offers pass to the next party here, so no scheduler is needed while a desk is open.
     if (params.get("view") !== "guests") await Promise.all((await advanceWaitlistIfDue(date)).map(sendOfferEmail));
     const [reservations, settings] = await Promise.all([

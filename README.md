@@ -65,7 +65,7 @@ Off by default, and unavailable until the installation supplies a payment provid
 With Settings → Deposits switched on, a manager sets the amount per guest, the smallest party that pays, whether only match bookings pay, the refund cutoff and the minutes allowed to pay.
 
 - The guest sees the deposit and the refund rule before entering their details, then pays in the provider's form. The table is held meanwhile. The reservation is confirmed, and the confirmation sent, only once the server has asked the provider and found the full amount paid.
-- A guest who closes the card form keeps the table until the time to pay runs out, if the adapter implements `resume`. The booking widget shows that deadline and the private link (no email goes out before payment), and the reservation page opens the provider's form again. Coming back does not extend the time. Without `resume`, the guest books again.
+- Closing the card form leaves the table held until its original deadline. The booking page shows the deadline and can reopen the card form. When the adapter implements `resume`, guests can also finish the same payment from their private link. No confirmation email goes out before payment.
 - An unpaid booking stops holding its table when its time runs out. Before it is cancelled the provider is asked once more, so a guest who paid and closed the page is confirmed, not cancelled. If the money arrives after the table went to someone else, it is refunded in full.
 - A guest who cancels before the cutoff shown when they booked is refunded automatically. Later cancellations and no-shows keep the deposit; a manager can refund it anyway. A cancellation from the desk always refunds. A completed visit marks the deposit as applied to the bill.
 - Reservations entered by staff and waitlist requests take no deposit. A deposit does not change if the party size is edited later.
@@ -73,7 +73,15 @@ With Settings → Deposits switched on, a manager sets the amount per guest, the
 
 ## Waitlist offers
 
-Off by default. With Settings → Waitlist switched on, a table freed by a cancellation, no-show, completed visit or move is held for the first waitlisted party it fits, and that party is emailed their private link to confirm within a set time (15 minutes by default). Guests cannot book a held table online; staff still can, and the offer then fails cleanly when the guest tries to confirm. An offer that is not confirmed passes to the next party, and the party that missed it keeps its place behind those who have missed fewer. Lapsed offers are passed on while a staff desk is open; no scheduler is required. This needs email delivery to be configured, and nothing is sent in demo mode.
+Off by default. With Settings → Waitlist switched on, a table freed by a cancellation, no-show, completed visit or move is held for the first waitlisted party it fits, and that party is emailed their private link to confirm within a set time (15 minutes by default). Guests cannot book a held table online; staff still can, and the offer then fails cleanly when the guest tries to confirm. An offer that is not confirmed passes to the next party, and the party that missed it keeps its place behind those who have missed fewer. Lapsed offers are passed on while a staff desk is open; no scheduler is required. The guest’s private link refreshes at the deadline and when the guest returns to the tab. The claim action disappears when its offer expires. Configure email delivery for live offers. Demo mode sends no email.
+
+## Working the desk
+
+Choose **Waitlist** from any reservation view to see unassigned waiting parties in arrival order. Select a party and choose a table to seat them today or confirm a future service. Returning to **Reservations** restores the previous view.
+
+If a session expires, **Sign in to continue** returns the host to the selected service date. Guest records and service counts appear after the desk reloads with access.
+
+Settings shows pending edits and keeps **Save settings** within reach as you scroll. **Remove expired details now** uses the saved retention period shown beside the action.
 
 ## Privacy and provenance
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ManagePage } from "./ManagePage";
 import { OpenResPaymentProvider, type PaymentFormProps } from "./payment";
 import { addDays, venueNow } from "@/lib/openres/model";
@@ -21,7 +21,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 it("lets a waitlisted guest confirm a table that is being held for them", async () => {
   serve({ ...base, status: "waitlisted", offer: { expiresAt: new Date(Date.now() + 10 * 60000).toISOString() } }, { ...base, status: "confirmed", version: 3 });
@@ -92,10 +92,10 @@ it("lets a guest finish paying a deposit they left, while the table is still hel
   expect(screen.getByText(/deposit: paid/)).toBeVisible();
 });
 
-it("tells the guest to book again when the deposit can no longer be paid here", async () => {
+it("hides payment when the deposit deadline has passed", async () => {
   serve(pendingDeposit(new Date(Date.now() - 60000).toISOString()));
   render(<ManagePage />);
-  expect(await screen.findByText(/Book again to pay/)).toBeVisible();
+  expect(await screen.findByText(/payment deadline has passed/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "Pay the deposit" })).toBeNull();
 });
 
@@ -116,7 +116,17 @@ it("shows the booking as it now stands when the time ran out before the guest pr
   fireEvent.click(await screen.findByRole("button", { name: "Pay the deposit" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("ran out");
   expect(await screen.findByText("Cancelled")).toBeVisible();
+  expect(screen.getByText("Your payment deadline passed and the table was released.")).toBeVisible();
+  expect(screen.getByRole("link", { name: "Find another table" })).toHaveAttribute("href", "/book");
   expect(screen.queryByRole("button", { name: "Pay the deposit" })).toBeNull();
+});
+
+it("omits the expiry recovery action after a guest cancellation", async () => {
+  const pending = pendingDeposit(new Date(Date.now() + 60000).toISOString());
+  serve({ ...pending, status: "cancelled", payment: { ...pending.payment, status: "void", expiresAt: undefined } });
+  render(<ManagePage />);
+  expect(await screen.findByText("Cancelled")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Find another table" })).toBeNull();
 });
 
 it("closes the card form and shows the refund when the money arrived after the table was released", async () => {
@@ -141,4 +151,45 @@ it("closes the card form and shows the refund when the money arrived after the t
   expect(await screen.findByRole("alert")).toHaveTextContent("refunded in full");
   await waitFor(() => expect(screen.queryByRole("button", { name: "Pay 4000 with pi_secret" })).toBeNull());
   expect(await screen.findByText(/deposit: refunded/)).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Find another table" })).toBeNull();
+});
+
+it("hides an open offer at its deadline, refreshes and uses a replacement offer", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const start = Date.now();
+  const oldOffer = { ...base, status: "waitlisted", offer: { expiresAt: new Date(start + 1000).toISOString() } };
+  const newOffer = { ...oldOffer, version: 4, offer: { expiresAt: new Date(start + 60000).toISOString() } };
+  let releaseRead: (() => void) | undefined;
+  const fetch = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ reservation: oldOffer }) })
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      releaseRead = () => resolve({ ok: true, json: async () => ({ reservation: newOffer }) });
+    }));
+  vi.stubGlobal("fetch", fetch);
+  render(<ManagePage />);
+  await act(async () => {});
+  expect(screen.getByRole("button", { name: "Confirm my table" })).toBeVisible();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.queryByRole("button", { name: "Confirm my table" })).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await act(async () => { releaseRead?.(); });
+  expect(screen.getByRole("button", { name: "Confirm my table" })).toBeVisible();
+});
+
+it("refreshes on focus and ignores a stale response that races a newer read", async () => {
+  const offered = { ...base, status: "waitlisted", offer: { expiresAt: new Date(Date.now() + 60000).toISOString() } };
+  let releaseRead: (() => void) | undefined;
+  const fetch = vi.fn()
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      releaseRead = () => resolve({ ok: true, json: async () => ({ reservation: offered }) });
+    }))
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ reservation: { ...base, status: "confirmed", version: 3 } }) });
+  vi.stubGlobal("fetch", fetch);
+  render(<ManagePage />);
+  fireEvent.focus(window);
+  expect(await screen.findByText("Confirmed")).toBeVisible();
+  await act(async () => { releaseRead?.(); });
+  expect(screen.getByText("Confirmed")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Confirm my table" })).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

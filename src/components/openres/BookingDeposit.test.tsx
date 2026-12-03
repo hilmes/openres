@@ -4,6 +4,7 @@ import { BookingWidget } from "./BookingWidget";
 import { OpenResPaymentProvider, type PaymentFormProps } from "./payment";
 import { addDays, venueNow } from "@/lib/openres/model";
 
+const expiresAt = () => new Date(Date.now() + 600000).toISOString();
 const date = addDays(venueNow().date, 1);
 let calls: { url: string; method?: string; auth?: string | null }[];
 // Whether the installation's provider can hand an unfinished payment back later.
@@ -19,7 +20,9 @@ beforeEach(() => {
     if (url.includes("availability"))
       return { ok: true, json: async () => ({ slots: [{ time: "18:00", areas: ["tables"] }], enabled: true, advanceDays: 30, duration: 90, deposit: { enabled: true, perGuest: 2000, minParty: 1, fixturesOnly: false, refundHours: 24, payMinutes: 10, currency: "usd" } }) };
     if (url.endsWith("/reservations"))
-      return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "pending" } }, token: "private-token", emailed: false, payment: { clientSecret: "pi_secret", amount: 4000, currency: "usd", expiresAt: new Date(Date.now() + 10 * 60000).toISOString(), resumable } }) };
+      return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "pending" } }, token: "private-token", emailed: false, payment: { clientSecret: "pi_secret", amount: 4000, currency: "usd", expiresAt: expiresAt(), resumable } }) };
+    if (options?.body && JSON.parse(String(options.body)).resume)
+      return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "pending" } }, emailed: false, payment: { clientSecret: "pi_secret", amount: 4000, currency: "usd", expiresAt: expiresAt() } }) };
     return { ok: true, json: async () => ({ reservation: { ...reservation, payment: { amount: 4000, currency: "usd", status: "paid" } }, emailed: true }) };
   }));
 });
@@ -63,21 +66,22 @@ it("keeps the table and hands over the private link when the guest closes the ca
   await fillAndSubmit();
   await screen.findByRole("button", { name: "Pay 4000 with pi_secret" });
   fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
-  expect(await screen.findByText("Deposit not paid yet")).toBeVisible();
-  expect(screen.getByText(/We are holding your table until .+\. You have not been charged/)).toBeVisible();
-  expect(screen.getByRole("link", { name: /Open your reservation/ }).getAttribute("href")).toMatch(/\/manage#550e8400-e29b-41d4-a716-446655440000\.private-token$/);
-  // Changing their mind brings the same card form back; nothing is asked of the server.
-  const before = calls.length;
+  expect(await screen.findByText("Reservation deposit")).toBeVisible();
+  expect(screen.getByText(/Your table is held until/)).toBeVisible();
+  expect(screen.getByRole("link", { name: /Open your private reservation/ }).getAttribute("href")).toMatch(/\/manage#550e8400-e29b-41d4-a716-446655440000\.private-token$/);
   fireEvent.click(screen.getByRole("button", { name: "Pay the deposit now" }));
   expect(await screen.findByRole("button", { name: "Pay 4000 with pi_secret" })).toBeVisible();
-  expect(calls.length).toBe(before);
+  expect(calls.at(-1)).toMatchObject({ url: "/api/openres/reservations/550e8400-e29b-41d4-a716-446655440000", method: "POST", auth: "Bearer private-token" });
+  expect(calls.filter((call) => call.url === "/api/openres/reservations")).toHaveLength(1);
 });
 
-it("tells the guest to book again when the provider cannot pick the payment up later", async () => {
+it("reopens the same card form in this tab when the adapter cannot restore a private link", async () => {
   render(<OpenResPaymentProvider form={CardForm}><BookingWidget initialDate={date} initialMatch={{ kind: "none" }} /></OpenResPaymentProvider>);
   await fillAndSubmit();
   await screen.findByRole("button", { name: "Pay 4000 with pi_secret" });
   fireEvent.click(screen.getByRole("button", { name: "Close dialog" }));
-  expect(await screen.findByText(/Book again to pay the deposit/)).toBeVisible();
-  expect(screen.queryByText("Deposit not paid yet")).toBeNull();
+  const before = calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Pay the deposit now" }));
+  expect(await screen.findByRole("button", { name: "Pay 4000 with pi_secret" })).toBeVisible();
+  expect(calls).toHaveLength(before);
 });

@@ -5,7 +5,7 @@ import { venue } from '@/config/venue';
 import { api, Brand, ErrorMessage } from './shared';
 import { usePaths } from "./paths";
 import styles from './openres.module.css';
-export function StaffLogin() {
+export function StaffLogin({ date }: { date?: string } = {}) {
   const paths = usePaths();
   const router = useRouter();
   const [error, setError] = useState('');
@@ -15,7 +15,7 @@ export function StaffLogin() {
     const form = new FormData(event.currentTarget);
     try {
       await api(`${paths.api}/login`, { method: 'POST', body: JSON.stringify({ username: form.get('username'), password: form.get('password') }) });
-      router.push(paths.staff);
+      router.push(date ? `${paths.staff}?date=${date}` : paths.staff);
       router.refresh();
     } catch (error) { setError((error as Error).message); setBusy(false); }
   }
