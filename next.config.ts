@@ -2,6 +2,9 @@ import type { NextConfig } from 'next';
 const config: NextConfig = {
   distDir: process.env.NEXT_BUILD_DIR || '.next',
   output: 'standalone',
+  outputFileTracingExcludes: {
+    '/**': ['.openres/**/*'],
+  },
   serverExternalPackages: ['better-sqlite3', 'pg'],
   poweredByHeader: false,
   async headers() { return [{ source: '/api/:path*', headers: [{ key: 'Content-Security-Policy', value: "default-src 'none'; frame-ancestors 'none'" }] }, { source: '/:path*', headers: [

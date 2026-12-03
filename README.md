@@ -64,6 +64,14 @@ List the tables your staff push together in `combinations`, with how many each s
 
 Ordinary reservations go straight to date, party size and time. Sports-oriented venues can enable `features.fixtures` and populate [`src/config/fixtures.ts`](src/config/fixtures.ts). Then guests choose a fixture, **+ OTHER** or **SKIP**, with Other/Skip below the fixture list. `BookingWidget` also accepts `fixtures`, `initialMatch`, date/party/time prefills and `onBooked` for calendar integration. A host site that mounts the components under its own routes wraps them in `OpenResPathsProvider` (`src/components/openres/paths.tsx`) to set the booking, management, staff and API paths; a standalone installation needs nothing.
 
+### Add a private 3D room to the staff desk
+
+Place a self-contained, Y-up GLB of the room at `.openres/staff-room.glb` in the app's working directory. For a separate asset volume, set `OPENRES_STAFF_ROOM_MODEL` to the file's absolute path. Keep the model outside `public/` and Git. A packaged installation needs access to the file at runtime.
+
+Run `npm run demo`, open the [staff desk](http://127.0.0.1:4020/staff), and select **3D room** in the view toolbar. Drag to orbit and use the zoom controls to inspect the layout. Return to **Floor plan** to see booking status or assign a table.
+
+The model is a visual reference. The seating plan uses the table IDs and capacities in the venue configuration. The local preview and signed-in staff can open the model. The resetting public demo omits it.
+
 ## Visual theme
 
 Guest booking uses warm near-black paper, bone text and teal actions. The staff desk follows Mesa's dark palette and typographic hierarchy. Booked covers is the lead figure in Archivo. Three ruled rows show seated guests, arriving parties and waiting parties, with their counts in Fragment Mono. Sandstone highlights actions and selection. On the floor, blue identifies reservations, a gold diamond marks arrivals, and green marks seated tables.

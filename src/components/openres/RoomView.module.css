@@ -1,0 +1,80 @@
+.room {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.heading, .toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.heading h2 {
+  margin: 0 0 4px;
+  font-size: 17px;
+}
+
+.heading p, .toolbar p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.workspace {
+  position: relative;
+  background: #1c1b19;
+  height: clamp(300px, 57svh, 680px);
+  border-block: 1px solid var(--line);
+}
+
+.viewport {
+  position: absolute;
+  inset: 0;
+}
+
+.viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.message {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  place-content: center;
+  margin: 0;
+  padding: 16px;
+  color: var(--ink);
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.controls button, .floorButton {
+  display: inline-grid;
+  place-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+
+.floorButton {
+  padding-inline: 12px;
+}
+
+.controls button:focus-visible, .floorButton:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

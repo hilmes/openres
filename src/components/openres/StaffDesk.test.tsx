@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { StaffDesk } from "./StaffDesk";
+import { OpenResPathsProvider } from "./paths";
 import {
   addDays,
   DEFAULT_SETTINGS,
@@ -71,6 +72,8 @@ beforeEach(() => {
       }
       if (url.includes("/lock"))
         return { ok: true, json: async () => ({ locked: true }) };
+      if (url.endsWith("/room-model"))
+        return { ok: false, status: 404 };
       return unauthorized
         ? {
             ok: false,
@@ -99,6 +102,7 @@ it("opens with the real floor beside the guest list and assigns a table by touch
   expect(
     screen.queryByRole("button", { name: "Guest book" }),
   ).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "3D room" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /^6:00 PM.*Private Guest/ }));
   fireEvent.click(
     screen.getByRole("button", { name: "Choose table on floor" }),
@@ -114,6 +118,28 @@ it("opens with the real floor beside the guest list and assigns a table by touch
     ]),
   );
   await screen.findByText("Reservation updated.");
+});
+
+it("opens the configured room read-only and returns to an assignable floor if the model is unavailable", async () => {
+  render(
+    <OpenResPathsProvider paths={{ api: "/counter/api" }}>
+      <StaffDesk local hasRoomModel />
+    </OpenResPathsProvider>,
+  );
+  const party = await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ });
+  fireEvent.click(party);
+  fireEvent.click(screen.getByRole("button", { name: "Choose table on floor" }));
+  fireEvent.click(screen.getByRole("button", { name: "3D room" }));
+  expect(screen.getByRole("button", { name: "3D room", pressed: true })).toBeVisible();
+  expect(screen.queryByLabelText("Floor plan time")).not.toBeInTheDocument();
+  expect(screen.queryByText("Guest details")).not.toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("The room model could not be displayed.");
+  expect(fetch).toHaveBeenCalledWith("/counter/api/room-model", expect.objectContaining({ signal: expect.any(AbortSignal) }));
+
+  fireEvent.click(screen.getByRole("button", { name: "Open floor plan" }));
+  expect(screen.getByLabelText("Floor plan time")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Choose table on floor" })).toBeVisible();
+  expect(mutations).toHaveLength(0);
 });
 it("removes displayed guest data when staff authorization expires", async () => {
   render(<StaffDesk local />);

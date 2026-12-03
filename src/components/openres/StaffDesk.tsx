@@ -1,5 +1,6 @@
 "use client";
 import { venue } from "@/config/venue";
+import dynamic from "next/dynamic";
 import {
   useCallback,
   useEffect,
@@ -10,6 +11,7 @@ import {
 } from "react";
 import {
   ArrowDownToLine,
+  Box,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -63,6 +65,11 @@ import { usePublicDemo } from "./PublicDemo";
 import { SupporterPanel, SupporterTally } from "./Supporters";
 import styles from "./openres.module.css";
 
+const RoomView = dynamic(() => import("./RoomView"), {
+  ssr: false,
+  loading: () => <p className={styles.empty} role="status">Loading the 3D room…</p>,
+});
+
 type DeskData = {
   reservations: Reservation[];
   visits?: VisitHistory[];
@@ -90,7 +97,13 @@ function deskDepositLabel(payment: NonNullable<Reservation["payment"]>, status: 
   return DEPOSIT_LABEL[payment.status];
 }
 const offerTime = (iso: string) => new Date(iso).toLocaleTimeString(venue.locale, { hour: "numeric", minute: "2-digit", timeZone: venue.timeZone });
-type View = "list" | "floor" | "timeline";
+type View = "list" | "floor" | "timeline" | "room";
+const deskViews = [
+  { id: "list", icon: List, label: "List" },
+  { id: "floor", icon: LayoutGrid, label: "Floor plan" },
+  { id: "timeline", icon: Clock3, label: "Timeline" },
+  { id: "room", icon: Box, label: "3D room" },
+] as const;
 function NewReservation({
   date,
   waitlist,
@@ -376,7 +389,7 @@ function ReservationEditor({
     </Modal>
   );
 }
-export function StaffDesk({ local = false }: { local?: boolean }) {
+export function StaffDesk({ local = false, hasRoomModel = false }: { local?: boolean; hasRoomModel?: boolean }) {
   const paths = usePaths();
   const publicDemo = usePublicDemo();
   const [date, setDate] = useState(() => venueNow().date);
@@ -888,21 +901,14 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                 <>
                   <div className={styles.viewToolbar}>
                     <div className={styles.segmented}>
-                      {(
-                        [
-                          { id: "list", icon: List, label: "List" },
-                          {
-                            id: "floor",
-                            icon: LayoutGrid,
-                            label: "Floor plan",
-                          },
-                          { id: "timeline", icon: Clock3, label: "Timeline" },
-                        ] as const
-                      ).map((v) => (
+                      {deskViews.filter(v => v.id !== "room" || hasRoomModel).map((v) => (
                         <button
                           key={v.id}
                           aria-pressed={view === v.id}
-                          onClick={() => setView(v.id)}
+                          onClick={() => {
+                            if (v.id === "room") setAssigning(false);
+                            setView(v.id);
+                          }}
                         >
                           <v.icon size={15} />
                           {v.label}
@@ -910,7 +916,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                       ))}
                     </div>
                     <div className={styles.filterActions}>
-                      {tab !== "waitlist" && (
+                      {tab !== "waitlist" && view !== "room" && (
                         <select
                           aria-label="Filter reservation status"
                           value={status}
@@ -945,7 +951,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                       )}
                     </div>
                   </div>
-                  {tableFilter && (
+                  {tableFilter && view !== "room" && (
                     <button
                       className={styles.clearFilter}
                       onClick={() => setTableFilter(null)}
@@ -954,10 +960,12 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                     </button>
                   )}
                   <div
-                    className={`${styles.deskContent} ${selected ? styles.hasDetail : ""} ${view === "floor" ? styles.floorWorkspace : ""}`}
+                    className={`${styles.deskContent} ${selected && view !== "room" ? styles.hasDetail : ""} ${view === "floor" ? styles.floorWorkspace : ""}`}
                   >
                     <div className={styles.reservationWorkspace}>
-                      {view === "list" ? (
+                      {view === "room" ? (
+                        <RoomView src={`${paths.api}/room-model`} onFloor={() => setView("floor")} />
+                      ) : view === "list" ? (
                         <div className={styles.reservationList}>
                           <div className={styles.listHead}>
                             <span>Time / party</span>
@@ -1096,7 +1104,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                         </div>
                       )}
                     </div>
-                    {selected && (
+                    {selected && view !== "room" && (
                       <aside
                         className={`${styles.detail} ${assigning ? styles.assigningDetail : ""}`}
                       >
