@@ -13,6 +13,8 @@ import {
   type Settings,
   type VisitSummary,
 } from "./model";
+import { venue } from "@/config/venue";
+import { emptyProgram, type ProgramState } from "./program-state";
 import { visitorContact } from "./visitors";
 
 export function localMode() {
@@ -45,6 +47,7 @@ function getLocalDb() {
   localDb.exec(
     "CREATE TABLE IF NOT EXISTS openres_sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires BIGINT NOT NULL); CREATE TABLE IF NOT EXISTS openres_access_audit (id TEXT PRIMARY KEY, recorded_at TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, scope TEXT NOT NULL); CREATE TABLE IF NOT EXISTS openres_settings (id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS openres_reservations (id TEXT PRIMARY KEY, service_date TEXT NOT NULL, email TEXT NOT NULL, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS openres_limits (key TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires BIGINT NOT NULL);",
   );
+  localDb.exec("CREATE TABLE IF NOT EXISTS openres_program (id INTEGER PRIMARY KEY CHECK (id=1), payload TEXT NOT NULL)");
   if (
     !localDb.prepare("SELECT id FROM openres_settings WHERE id = 1").get()
   ) {
@@ -249,7 +252,16 @@ export async function readReservation(id: string): Promise<Reservation | null> {
     connection.release();
   }
 }
+export async function readProgram() {
+  const connection = await connect();
+  try {
+    const { rows } = await connection.query("SELECT payload FROM openres_program WHERE id = 1");
+    return rows.length ? decode<ProgramState>(rows[0]) : emptyProgram();
+  } finally { connection.release(); }
+}
+
 export type Inventory = {
+  program: ProgramState;
   settings: Settings;
   reservations: Reservation[];
   audit: { actor: string; action: string; scope: string }[];
@@ -329,10 +341,19 @@ export async function claimOnce(key: string, expires: number) {
     return rows.length > 0;
   } finally { connection.release(); }
 }
+// Only cross-visit operations need the entire retained history. They share the
+// booking lock so an eligibility check, correction or erasure sees a single state.
+export function withProgram<T>(mutate: (inventory: Inventory) => T, history = true) {
+  return transact(history
+    ? "SELECT payload FROM openres_reservations"
+    : "SELECT payload FROM openres_reservations WHERE 1=0", [], mutate, true);
+}
+
 async function transact<T>(
   select: string,
   params: unknown[],
   mutate: (inventory: Inventory) => T,
+  includeProgram = venue.program.enabled,
 ): Promise<T> {
   let unlock: (() => void) | undefined;
   if (localMode()) {
@@ -361,8 +382,18 @@ async function transact<T>(
     const previous = new Map(
       reservations.map((r) => [r.id, JSON.stringify(r)]),
     );
-    const inventory: Inventory = { settings, reservations, audit: [] };
+    const stateRows = includeProgram ? (await connection.query("SELECT payload FROM openres_program WHERE id = 1")).rows : [];
+    const program = stateRows.length ? decode<ProgramState>(stateRows[0]) : emptyProgram();
+    const before = JSON.stringify(program);
+    const inventory: Inventory = { settings, reservations, program, audit: [] };
     const result = mutate(inventory);
+    if (includeProgram && JSON.stringify(program) !== before) {
+      program.revision++;
+      await connection.query(
+        "INSERT INTO openres_program (id, payload) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload",
+        [JSON.stringify(program)],
+      );
+    }
     if (
       JSON.stringify(inventory.settings) !== JSON.stringify(settings) ||
       !configRows.length

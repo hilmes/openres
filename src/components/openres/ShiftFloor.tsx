@@ -12,10 +12,12 @@ import {
   type VisitSummary,
 } from "@/lib/openres/model";
 import { FloorMap, tableReservationAt } from "./FloorMap";
+import { standingLabel, type ServiceStanding } from "./SupporterDeskControls";
 import styles from "./openres.module.css";
 export function ShiftFloor({
   reservations,
   visitSummaries,
+  standings,
   parties,
   settings,
   time,
@@ -32,6 +34,7 @@ export function ShiftFloor({
 }: {
   reservations: Reservation[];
   visitSummaries?: Record<string, VisitSummary>;
+  standings?: Record<string, ServiceStanding>;
   parties: Reservation[];
   settings: Settings;
   time: string;
@@ -75,6 +78,7 @@ export function ShiftFloor({
               </span>
               <strong>{r.name}</strong>
               {!!visitSummaries?.[r.id]?.completedVisits && <span className={styles.returning}>Returning · {visitSummaries[r.id].completedVisits} prior {visitSummaries[r.id].completedVisits === 1 ? "visit" : "visits"}</span>}
+              {standings?.[r.id] && <span className={styles.returning}>{standingLabel(standings[r.id])}</span>}
               <span className={styles.railMeta}>
                 <span className={styles.status} data-status={r.status}>
                   {STATUS_LABEL[r.status]}

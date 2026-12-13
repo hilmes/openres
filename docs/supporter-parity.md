@@ -1,23 +1,26 @@
 # Match booking and supporter parity
 
-As of December 12, 2026, OpenRes can recognize a returning supporter on a native booking. It cannot yet carry an external handoff through check-in, enrollment, and early access. The first two independent tasks are the booking paths in `openres-43v.2` and identity resolution in `openres-43v.5`.
+OpenRes now supports a native reservation or an external checkout, with a common supporter roster. The feature is off in the sample installation. Follow the [setup instructions](../README.md#optional-match-booking-and-supporter-program) to enable it.
 
-This comparison starts at OpenRes `643b52d`. The manager standing view in `openres-43v.1` is the change on this branch. The reference is the venue's public booking flow and deployed source at `54ed2dd0`. Preview features remain targets even where the venue has yet to enable them. Beads epic `openres-43v` tracks delivery.
+The comparison uses the public venue flow and the deployed application at `54ed2dd0` on December 12, 2026. The OpenRes baseline was `643b52d`. Enrollment and early access were preview features in the reference. The implementation keeps them optional. Beads epic `openres-43v` tracks acceptance.
 
-## Where the flows differ
+## Scope and remaining boundaries
 
-| Step | Reference behavior | OpenRes and remaining work |
+| Stage | What OpenRes implements | Operator dependency |
 | --- | --- | --- |
-| Choose a visit | Diners go straight to external booking. Match guests select a fixture, side or neutral, party size, and arrival near kickoff. | Partial. The widget supports fixtures, Other, Skip, side, and prefills. Add direct dining, venue offer rules, arrival guidance, and large-party routing in `.2`. |
-| Continue to checkout | The match path asks for email and mobile. Continue submits the date, kickoff, competition, teams, side, seats, contacts, and team email choice. A new tab opens with date, party size, and arrival when available, even if capture fails. Only the preview dialog prefills contact details. | Native bookings already bind the side to a reservation ID. Keep phone optional for ordinary bookings. Capture external intent once and reconcile delayed bookings in `.4`. |
-| Link a visit | Same-day email or mobile can find a candidate. The closest booking to kickoff wins. An unmatched request can also mean different contact details. | Keep ambiguous links pending. Resolve shared contacts, changes, and bookings made for someone else in `.5`. |
-| Record a team | An agent signed in to Resy OS handles a queued visit note and optional profile tag. One acknowledgment covers both. A tag needs an approved side, exact booking, and agreement on available contacts. Competition and team aliases distinguish men's and women's squads. Live tag readback still needs confirmation. | Native tags and season counts in `.1` use signed fixtures and optional competition rules. Add stable squad IDs and independent retries for the host's note and tag in `.6`. |
-| Open a profile | The match roster combines bookings with club choices, attendance, visits, spend, and subscription state. The wider guest book includes imported tags, notes, and segments. Invite-only paid accounts are separate. | Partial. Name search, history, team filters, and manager standing exist. Connect source-labeled records and segments in `.9`. Keep unverified guesses out of tags and permissions. |
-| Recognize a supporter | The reference counts distinct completed matches and staff door check-ins per club. Staff can see prior standing beside a reservation. | Managers see native match counts. Add mobile-only check-in and cross-source deduplication in `.8`, then show the selected club's prior standing on the service desk in `.10`. |
-| Join and hear back | The public page offers team updates. Supporter enrollment was off on the public page. The preview has a separate join choice. Standing email has its own send switch. | Per-team opt-in, withdrawal, and audited CSV exist. Add verified enrollment and leave in `.7`, then post-visit and monthly progress mail in `.12`. Review the existing adapter work in `fc52c68` before building another integration. |
-| Request early access | The preview requires active membership, matching email and mobile, and level one for a participating club. Staff fulfill the request. | Add release dates, eligibility, pending requests, and staff fulfillment in `.11`. The example thresholds remain provisional. |
-| Measure results | The venue separates step counts, choices, matched bookings, actual covers, club totals, and past visits left open. | Existing service tallies include waitlisted parties. Separate intent, inventory, and attendance totals in `.13`. |
-| Switch providers | The host still controls external inventory. | Prove deletion and access across all linked data in `.14`. Rehearse import, reconciliation, role checks, and rollback in `.15`. Keep one booking authority per table and service interval. |
+| Entry and match selection | Direct dining path, fixture deep link, side or neutral, near-kickoff arrival, offer rules and inquiries. | Supply the catalog and any host time lookup. |
+| Before checkout | Continue submits the fixture snapshot, side, seats, arrival, email, mobile and separate choices. The provider opens even on failed capture. | An external checkout stays authoritative for the reservation. |
+| Link and tag | Prefer stable source links. Review ambiguous or contradictory evidence. Recognize verified bookings locally and queue a provider note and approved profile tag separately. | A trusted [host adapter](host-import.md) supplies booking evidence and performs and verifies external writes. |
+| Guest profiles | Masked contact, search by name or source ID, team history, outcomes, segments, host estimates, notes, tags, account and subscription flags. | Host membership and newsletter status are descriptive. Billing, paid invitations and third-party enrichment remain outside OpenRes. |
+| Check-in and loyalty | Staff can check in a supporter by mobile and reverse mistakes. Completed matches and door evidence count once per fixture. Today's matching reservation shows prior club standing. | Staff must record accurate outcomes and resolve shared contacts. |
+| Permission and email | Independent team, membership and standing choices. Confirmation, withdrawal, rejoin, team unsubscribe, delivery preview, daily limits and repeat protection. | Configure the mail provider and daily trigger. Use the team export with the venue's announcement tool. |
+| Early access | Release dates, level rules, contact checks, editable requests and manager fulfillment. | External holds require the provider's own controls. Deposit-bearing priority bookings need a separate payment workflow. |
+| Reporting | Optional aggregate steps, distinct choices, linked bookings, party covers, completed visits, club levels and missed outcomes. | Anonymous step counts are approximate. Missing provider evidence cannot establish a cancellation or abandonment. |
+| Migration and privacy | Rehearsable imports, role checks, expiration, erasure and suppression of delayed evidence. | Reconcile the source, provider, backups and existing consent records before rollout. A clean membership migration accepts one bounded batch. |
+
+## Verification boundary
+
+Automated coverage uses synthetic SQLite and loopback PostgreSQL. Browser rehearsal covers a standalone guest flow, embedded checkout and the supporter desk. Final actions guarded by browser confirmation are exercised at the API and component level. Production credentials, live provider writes, real email delivery and physical iPad acceptance are outside the rehearsal.
 
 ## Parity checks
 
@@ -26,12 +29,12 @@ Use synthetic records in both native and embedded builds. Keep external provider
 | Scenario | Required outcome |
 | --- | --- |
 | A diner skips fixtures. Another guest chooses neutral. | Neither acquires a team tag, attendance credit, enrollment, or team mail. |
-| A guest selects a team and leaves before confirmation. A second attempt books four seats. | One booking holds four seats. The first attempt holds none. A tag can appear after booking. Attendance stays at zero until completion. |
-| The booking completes, a door check-in arrives late, and an import repeats twice. | One contact earns one match for the club. Another club starts its own count. A cancellation, no-show, or unclaimed offer earns zero. |
+| A guest selects a team and leaves before submitting a booking. A second attempt books four seats. | One booking holds four seats. The first attempt holds none. A tag can appear after booking. Attendance stays at zero until completion. |
+| The booking completes, a door check-in arrives late, and an import repeats twice. | One contact earns one match for the club. Another club starts its own count. A cancellation, no-show or unclaimed offer earns zero by itself. Independent door evidence can still qualify. |
 | Two records disagree on contact or side. A manager resolves the discrepancy. | Withhold disputed credit. A correction recomputes the level once and preserves an audit trail. No marketing permission changes. |
 | A guest reaches 3, 8, and 15 matches, then crosses July 1 under the sample policy. | Levels reach 1, 2, and 3. The new season starts at zero. Only verified active members can claim configured benefits. |
 | A member follows two clubs, opts into mail for one, then leaves the program. | Only the chosen club may send team updates. Leaving stops member messages and early access. Erasure removes the contact and suppresses retries. |
-| Two eligible members request the last table during a hold. | Requests hold no inventory. Only one confirmation can allocate that table. A provider outage or rollback cannot create a second booking. |
+| Two eligible members request the last native table during a hold. | Requests hold no inventory. Only one confirmation can allocate that table. For external checkout, the host allocates the table before staff import and verify the booking. |
 
 ## Beyond parity
 

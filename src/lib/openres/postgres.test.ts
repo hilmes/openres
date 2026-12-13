@@ -10,6 +10,11 @@ import { attestFixture, advanceWaitlist, createReservation, eraseGuest, purgeExp
 import { availability, DEFAULT_SETTINGS, TABLES } from './model';
 import { currentStaff, signIn, signOut } from './auth';
 import { hashPassword } from './password';
+import { venue } from '@/config/venue';
+import { fixtures } from '@/config/fixtures';
+import { canonicalEvidence, hostVisitSchema, upsertVisits } from './host-evidence';
+import { operate, programDesk } from './program-desk';
+import { readProgram, withProgram } from './store';
 import { supporterProfile } from './supporter-profile';
 import { readGuestReservations, readAvailabilityInventory, readReservation, readVisitSummaries } from './store';
 const url=process.env.OPENRES_TEST_DATABASE_URL;
@@ -28,13 +33,45 @@ describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
     await client.query(migration);
   });
   beforeEach(async()=>{
-    await client.query('TRUNCATE openres_reservations, openres_settings, openres_limits, openres_sessions, openres_access_audit');
+    await client.query('TRUNCATE openres_program, openres_reservations, openres_settings, openres_limits, openres_sessions, openres_access_audit');
     jar.token='';
   });
   afterAll(async()=>{await client?.end();vi.unstubAllEnvs();});
   it('applies the migration repeatedly',async()=>{
     await client.query(migration);
-    expect((await client.query("SELECT COUNT(*)::int AS count FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'openres_%'")).rows[0].count).toBe(5);
+    expect((await client.query("SELECT COUNT(*)::int AS count FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'openres_%'")).rows[0].count).toBe(6);
+  });
+  it('converges on one club credit across checked-in and reimported JSONB host visits', async () => {
+    const f = { id: 'test-cup', home: 'City', away: 'Town', time: '18:00', date: '2026-11-13', competition: 'Test' };
+    fixtures.push(f);
+    const previous = venue.program.enabled;
+    venue.program.enabled = true;
+    const contact = { email: 'synthetic@example.test', phone: '2125550101' };
+    const visit = hostVisitSchema.parse({ ...contact, id: 'host-a', booker: 'verified', intentId: 'handoff-a',
+      date: f.date, time: f.time, partySize: 2, status: 'completed', updatedAt: now.toISOString() });
+    try {
+      const check = { action: 'checkin' as const, side: 'home' as const, fixtureId: f.id, phone: contact.phone };
+      await Promise.all([operate(check, 'staff', now), operate(check, 'staff', now)]);
+      await withProgram(({program}) => {
+        program.host.intents.push({ ...contact, id: 'handoff-a', match: { kind: 'fixture', fixture: f, side: 'home' },
+          partySize: 2, time: f.time, createdAt: now.toISOString(), teamUpdates: false });
+        upsertVisits(program.host, [visit]);
+      });
+      const stored = await readProgram();
+      expect(stored.checkins).toHaveLength(1);
+      const before = canonicalEvidence(stored.host);
+      upsertVisits(stored.host, [visit, visit]);
+      expect(canonicalEvidence(stored.host)).toBe(before);
+      const roster = (await programDesk('manager', true, now)).manager!;
+      expect(roster.people).toHaveLength(1);
+      expect(roster.people[0].teams).toMatchObject([{ tag: 'City', attended: 1 }]);
+      expect(roster.report.matches).toMatchObject([{ choices: 1, booked: 1, covers: 2, completed: 1 }]);
+      await operate({ action: 'erase', id: roster.people[0].id, revision: roster.revision }, 'manager', now);
+      expect(JSON.stringify(await readProgram())).not.toContain(contact.email);
+    } finally {
+      venue.program.enabled = previous;
+      fixtures.pop();
+    }
   });
   it('serializes two concurrent requests for the last table',async()=>{
     await updateSettings({...DEFAULT_SETTINGS,enabled:true,disabledTables:TABLES.filter(t=>t.id!=='11').map(t=>t.id)},'manager');

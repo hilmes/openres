@@ -22,9 +22,9 @@ Every page is rendered per request with a fresh nonce (`src/proxy.ts`, `src/lib/
 
 ## Supporter lists
 
-The manager-only standing view uses the same contact matching as guest history. A tag records a choice on a catalog fixture. Neither the fixture signature nor matching contact details prove a person's identity. Never authorize access, benefits, or messages with a tag or level. The service desk and private booking link do not expose the standing view.
+The manager-only standing view uses the same contact matching as guest history. A tag records a choice on a catalog fixture. Neither the fixture signature nor matching contact details prove a person's identity. A tag or level alone cannot authorize access, benefits or messages. With the program enabled, service staff see only prior standing for the chosen club on a matching member’s visit today. Private booking links expose no supporter profile.
 
-The supporter list is the one place a guest's email leaves the reservation it was given for, so it is opt-in per team: only a guest can give that consent, from the booking form or their private link, and staff can only withdraw it. `GET /api/openres/supporters` is manager-only, lists a guest only for the team they asked about, and writes an access-audit entry with the number of records and no names. Removing a guest's details removes the consent with them.
+The supporter list requires opt-in per team. Only a guest can give that consent, from the booking form or their private link, and staff can only withdraw it. `GET /api/openres/supporters` is manager-only, lists a guest only for the team they asked about, and writes an access-audit entry with the number of records and no names. Removing a guest's details removes the consent with them.
 
 ## Deposits
 
@@ -41,3 +41,13 @@ Do not add logging of request bodies, tokens, passwords, connection strings or g
 Runtime dependencies are checked separately with `npm audit --omit=dev`. Development tooling can have different exposure: review full `npm audit` output as well. Do not force dependency overrides just to hide an advisory; update the supported upstream package or document the remaining issue. CI and Dependabot support ongoing maintenance.
 
 Runtime audit reports no vulnerabilities. As of 2026-11-14 the full audit reports seven moderate development-only findings, all one advisory: typescript-eslint 8.72.2 (the latest release, pulled in by eslint-config-next) depends on minimatch ^10, and the fix is in minimatch 11. ESLint's own copy was updated. The rest clears when typescript-eslint moves to minimatch 11; recheck on dependency updates.
+
+## Optional supporter program
+
+The program holds additional personal data. Restrict access to the database, backups, manager sessions and downloaded lists. The manager roster includes private source notes, estimates and identifiers. Staff door check-ins show the last four digits only. Review shared contacts before correcting or erasing them. Split manual links before erasure. The provider must separately remove its guest records, tags and visit notes.
+
+Verification requires a single-use email link. Mobile numbers are matched as digits and have no SMS verification. Links to leave a club or stop a category of mail carry separate capabilities. Protect each link like a reservation link. Disable delivery in the desk before maintenance. Protect the optional scheduler secret separately from the stable token secret. Rotating the token secret invalidates previously issued links, contact hashes, manual links and replay suppression keys. Plan a migration before rotation.
+
+A retention pass removes expired challenges, old requests, aged attendance and finished host visits under the configured policy. The next pass removes unmatched handoffs whose fixture is more than 30 venue days in the past, or earlier if required by retention. Managers can remove pending handoffs before then by sending a same-origin JSON POST to `/api/openres/retention` with `action` set to `eraseHandoff` and the exact `email` and `phone` supplied at checkout. Use an empty string for an omitted phone. Linked visits require guest profile erasure. Old delivery claims and released holds are also pruned. The pass runs on desk access, scheduler calls or manual purge. Active membership persists until withdrawal or erasure. Erasure removes linked program data and keeps keyed hashes to reject stale imports. Do not restore erased contacts from a backup. Carry the suppression records forward and reconcile any changes after the backup before reopening intake.
+
+The optional UI SDK bridge exposes supported controls to browser agents. Keep authentication and authorization on the server. A bridge confirmation never substitutes for those checks. Anonymous step counters have no contact, session identifier or free text. The optional times adapter receives the service date and party size.

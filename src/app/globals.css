@@ -1,3 +1,5 @@
+@layer ui-sdk;
+
 @font-face {
   font-family: "Archivo";
   src: url("/fonts/archivo-latin.woff2") format("woff2");

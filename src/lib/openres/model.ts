@@ -145,6 +145,10 @@ export const fixtureSchema = z.object({
   away: z.string().trim().min(1).max(120),
   competition: z.string().max(120),
   proof: z.string().max(120).optional(),
+  screening: z.enum(["confirmed", "expected"]).optional(),
+  bookingMode: z.enum(["reserve", "inquiry", "walk_in"]).optional(),
+  arrivalNote: z.string().max(240).optional(),
+  opensOn: dateSchema.optional(),
 });
 export type BookingFixture = z.infer<typeof fixtureSchema>;
 export const matchPreferenceSchema = z.discriminatedUnion("kind", [

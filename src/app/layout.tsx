@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { AgentBridge } from '@/components/openres/AgentBridge';
 import './globals.css';
 export const metadata: Metadata = {
   title: 'OpenRes', description: 'Reservations and a restaurant floor desk.',
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 };
 export const viewport: Viewport = { colorScheme: 'dark', themeColor: '#141311', width: 'device-width', initialScale: 1, maximumScale: 5, userScalable: true };
 export default function Layout({ children }: { children: React.ReactNode }) {
-  return <html lang="en"><body>{children}</body></html>;
+  return <html lang="en"><body>{children}<AgentBridge /></body></html>;
 }

@@ -22,10 +22,21 @@ export const venueSchema = z.object({
   locale: z.string().default('en-US'), website: optionalUrl, menuUrl: optionalUrl,
   features: z.object({ fixtures: z.boolean() }),
   supporters: supporterPolicy.optional(),
+  program: z.object({
+    enabled: z.boolean(), enrollment: z.boolean(), measure: z.boolean(),
+    checkoutUrl: optionalUrl, inquiryUrl: optionalUrl, privacyUrl: optionalUrl,
+    requireMobile: z.boolean(), maxParty: z.number().int().min(1).max(8),
+    windowDays: z.number().int().min(1).max(365),
+    policyVersion: z.string().min(1).max(60),
+  }).default({
+    enabled: false, enrollment: false, measure: false, requireMobile: true,
+    checkoutUrl: '', inquiryUrl: '', privacyUrl: '', maxParty: 8, windowDays: 14, policyVersion: '1',
+  }),
   floor: z.object({ width: z.number().min(400).max(4000), height: z.number().min(300).max(4000), label: z.string().min(1), revision: z.string().min(1) }),
   areas: z.record(z.string().regex(/^(?!any$)[a-z][a-z0-9_-]*$/), z.string().min(1)),
   tables: z.array(z.object({ id: z.string().min(1).max(30), seats: z.number().int().min(1).max(20), area: z.string(), x: z.number().min(.05).max(.95), y: z.number().min(.05).max(.95), shape: z.enum(['round','square','rect']) })).min(1),
 }).superRefine((venue, context) => {
+  if (venue.program.enabled && !venue.supporters) context.addIssue({ code: 'custom', message: 'Enable a supporter policy before enabling the program' });
   if (new Set(venue.tables.map(t => t.id)).size !== venue.tables.length) context.addIssue({ code: 'custom', message: 'Table IDs must be unique' });
   if (venue.tables.some(t => !Object.hasOwn(venue.areas, t.area))) context.addIssue({ code: 'custom', message: 'Every table needs a configured area' });
 });

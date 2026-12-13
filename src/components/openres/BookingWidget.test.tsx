@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createAgent } from "@ui-sdk/react/agent";
 import { BookingWidget } from "./BookingWidget";
+import { OpenResPathsProvider } from "./paths";
+import { venue } from "@/config/venue";
 import { addDays, venueNow, type BookingFixture } from "@/lib/openres/model";
 const date = addDays(venueNow().date, 1);
 const fixture: BookingFixture = {
@@ -12,6 +15,8 @@ const fixture: BookingFixture = {
   competition: "PL",
 };
 let submitted: Record<string, unknown> | undefined;
+const originalProgram = { ...venue.program };
+const agent = createAgent();
 beforeEach(() => {
   submitted = undefined;
   HTMLDialogElement.prototype.showModal = function () {
@@ -44,6 +49,10 @@ beforeEach(() => {
       };
     }),
   );
+});
+afterEach(() => {
+  Object.assign(venue.program, originalProgram);
+  vi.restoreAllMocks();
 });
 async function book() {
   fireEvent.click(
@@ -117,7 +126,7 @@ describe("fixture-first reservation flow", () => {
     fireEvent.click(screen.getByRole("button", { name: "OTHER" }));
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(screen.queryByLabelText("Reservation date")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("Which match?"), {
+    fireEvent.input(screen.getByLabelText("Which match?"), {
       target: { value: "Mexico vs USA" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
@@ -145,5 +154,165 @@ describe("fixture-first reservation flow", () => {
     fireEvent.click(screen.getByRole("button", { name: "SKIP" }));
     expect(screen.getByText("No match preference")).toBeVisible();
     await screen.findByRole("button", { name: "Reserve at 6:00 PM" });
+  });
+});
+
+describe("enabled guest supporter program", () => {
+  const signed = { ...fixture, proof: "synthetic-proof", screening: "confirmed" } satisfies BookingFixture;
+  const checkout = "https://booking.example.test/book?source=openres";
+  let requests: { url: string; options?: RequestInit; body?: Record<string, unknown> }[];
+  beforeEach(() => {
+    Object.assign(venue.program, {
+      enabled: true,
+      enrollment: true,
+      checkoutUrl: checkout,
+      inquiryUrl: "https://booking.example.test/inquire",
+      requireMobile: false,
+    });
+    requests = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
+      const body = options?.body ? JSON.parse(String(options.body)) as Record<string, unknown> : undefined;
+      requests.push({ url, options, body });
+      return {
+        ok: body?.action !== "intent",
+        json: async () => url.includes("/times") ? { times: ["15:00", "17:15", "17:30"] } : { ok: true },
+      };
+    }));
+    vi.spyOn(window, "open").mockReturnValue(null);
+  });
+  function selectFixture(choice = signed) {
+    fireEvent.click(screen.getByRole("button", { name: "Watch a match" }));
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`${choice.home} vs ${choice.away}`) }));
+  }
+  it("opens dining directly and offers large-party inquiries without sending contact or requesting inventory", () => {
+    render(<BookingWidget fixtures={[signed]} initialDate={date} initialPartySize={4} />);
+    const dining = screen.getByRole("link", { name: "Food and drinks" });
+    expect(dining).toHaveAttribute("href", `${checkout}&date=${date}&seats=4`);
+    expect(dining).toHaveAttribute("target", "_blank");
+    expect(screen.getByRole("link", { name: "Ask about a large party" })).toHaveAttribute("href", `https://booking.example.test/inquire?date=${date}`);
+    expect(requests).toEqual([]);
+  });
+  it("routes a large dining party from an embedded prefill to inquiry", () => {
+    venue.program.maxParty = 6;
+    render(<BookingWidget initialDate={date} initialPartySize={8} />);
+    expect(screen.queryByRole("link", { name: "Food and drinks" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Food and drinks" }));
+    expect(screen.getByRole("link", { name: "Ask about a large party" })).toHaveAttribute("href", `https://booking.example.test/inquire?date=${date}&seats=8`);
+    expect(requests).toEqual([]);
+  });
+  it("chooses explicit sides and hands off once with the selected time and three separate permissions", async () => {
+    venue.program.measure = true;
+    render(
+      <OpenResPathsProvider paths={{ api: "/api/test-reservations" }}>
+        <BookingWidget fixtures={[signed]} />
+      </OpenResPathsProvider>,
+    );
+    selectFixture();
+    expect(screen.getByText("Screening confirmed")).toBeVisible();
+    expect(screen.getByRole("radio", { name: "Neutral" })).not.toBeChecked();
+    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Chelsea" }));
+    expect(await screen.findByRole("button", { name: "5:30 PM" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "3:00 PM" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "5:15 PM" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const updates = screen.getByRole("checkbox", { name: /Email me when Chelsea/ });
+    const join = screen.getByRole("checkbox", { name: /Join the supporter program for Chelsea/ });
+    const standing = screen.getByRole("checkbox", { name: /Email me updates about my supporter standing/ });
+    for (const control of [updates, join, standing]) expect(control).not.toBeChecked();
+    fireEvent.click(updates);
+    fireEvent.click(standing);
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "supporter@example.test" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to booking provider" }));
+    expect(window.open).toHaveBeenCalledWith(`${checkout}&date=${date}&seats=2&time=17%3A15`, "_blank", "noopener,noreferrer");
+    await screen.findByText("Finish your reservation on the booking provider’s site.");
+    expect(screen.getByRole("link", { name: "Open booking provider again" })).toHaveAttribute("href", `${checkout}&date=${date}&seats=2&time=17%3A15`);
+    const intents = requests.filter((request) => request.body?.action === "intent");
+    expect(intents).toHaveLength(1);
+    expect(intents[0]).toMatchObject({
+      url: "/api/test-reservations/program",
+      options: { keepalive: true },
+      body: {
+        action: "intent",
+        match: { kind: "fixture", fixture: signed, side: "away" },
+        time: "17:15",
+        email: "supporter@example.test",
+        teamUpdates: true,
+        join: false,
+        standingEmails: true,
+      },
+    });
+    expect(requests.filter((request) => request.body?.action === "step").map((request) => request.body)).toEqual(
+      ["entry", "match", "fixture", "side", "details", "handoff"].map((step) => ({ action: "step", step })),
+    );
+    expect(requests.some(({ url }) => url.includes("/availability"))).toBe(false);
+  });
+  it("routes held fixtures to a verification request and removes external checkout", async () => {
+    const held = { ...signed, opensOn: date };
+    render(<BookingWidget fixtures={[held]} initialFixtureId={held.id} />);
+    expect(await screen.findByText(/Public booking opens/)).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "Neutral" }));
+    expect(screen.queryByRole("button", { name: "Request early access" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Chelsea" }));
+    fireEvent.click(screen.getByRole("button", { name: "Request early access" }));
+    expect(screen.getByLabelText("Mobile number")).toBeRequired();
+    fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "Test Guest" } });
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "supporter@example.test" } });
+    fireEvent.change(screen.getByLabelText("Mobile number"), { target: { value: "2125550100" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send early-access request" }));
+    expect(await screen.findByText(/If eligible, check your email/)).toBeVisible();
+    expect(requests.map((request) => request.body?.action)).toEqual(["request"]);
+    expect(window.open).not.toHaveBeenCalled();
+  });
+  it("retains the chosen booking and permissions while a joining guest corrects their mobile number", async () => {
+    render(<BookingWidget fixtures={[signed]} />);
+    selectFixture();
+    fireEvent.click(screen.getByRole("radio", { name: "Chelsea" }));
+    await screen.findByRole("button", { name: "5:30 PM" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.getByLabelText("Phone (optional)")).not.toBeRequired();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Join the supporter program for Chelsea/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /standing if I join the program/ }));
+    expect(screen.getByLabelText("Mobile number")).toBeRequired();
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "guest@example.test" } });
+    fireEvent.change(screen.getByLabelText("Mobile number"), { target: { value: "5550123" } });
+    const submit = screen.getByRole("button", { name: "Continue to booking provider" });
+    fireEvent.click(submit);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter a mobile number with 10 to 15 digits");
+    expect(window.open).not.toHaveBeenCalled();
+    expect(requests.some((request) => request.body?.action === "intent")).toBe(false);
+    fireEvent.change(screen.getByLabelText("Mobile number"), { target: { value: "+1 (212) 555-0100" } });
+    fireEvent.click(submit);
+    expect(window.open).toHaveBeenCalledTimes(1);
+    expect(requests.find((request) => request.body?.action === "intent")?.body).toMatchObject({
+      email: "guest@example.test",
+      phone: "+1 (212) 555-0100",
+      time: "17:30",
+      join: true,
+      standingEmails: true,
+      teamUpdates: false,
+    });
+  });
+  it("allows agents to choose entry and refuses unapproved checkout", async () => {
+    render(<BookingWidget fixtures={[signed]} />);
+    expect(agent.snapshot().filter(({ offPage }) => !offPage).map(({ label }) => label)).toContain("Watch a match");
+    await act(async () => {
+      expect((await agent.act({ steps: [{ ref: "Watch a match", action: "press" }] })).ok).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Arsenal vs Chelsea/ }));
+    fireEvent.click(screen.getByRole("radio", { name: "Neutral" }));
+    await screen.findByRole("button", { name: "5:30 PM" });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "guest@example.test" } });
+    const visible = agent.snapshot().filter(({ offPage }) => !offPage);
+    expect(visible.find(({ label }) => label === "Email")).toBeDefined();
+    expect(JSON.stringify(visible)).not.toContain("guest@example.test");
+    await act(async () => {
+      const result = await agent.act({ steps: [{ ref: "Continue to booking provider", action: "press" }] });
+      expect(result.ok).toBe(false);
+      expect(result.error?.message).toMatch(/person/i);
+    });
+    expect(window.open).not.toHaveBeenCalled();
   });
 });

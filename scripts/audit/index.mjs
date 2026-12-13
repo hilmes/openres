@@ -27,7 +27,7 @@ await mkdir(dir, { recursive: true });
 const client = new Client({ connectionString: databaseUrl });
 await client.connect();
 await client.query(await readFile('migrations/001_initial.sql', 'utf8'));
-const reset = () => client.query('TRUNCATE openres_reservations, openres_settings, openres_sessions, openres_limits, openres_access_audit');
+const reset = () => client.query('TRUNCATE openres_program, openres_reservations, openres_settings, openres_sessions, openres_limits, openres_access_audit');
 await reset();
 const password = randomBytes(24).toString('base64url');
 const salt = randomBytes(32);

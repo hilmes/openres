@@ -29,7 +29,10 @@ import {
   type VisitHistory,
 } from "./model";
 import { wallTimeToISO } from "./time";
-import { claimOnce, consumeAuthLimit, localMode, readReservation, readReservations, readSettings, withGuestRecords, withInventory } from "./store";
+import { claimOnce, consumeAuthLimit, localMode, readReservation, readReservations, readSettings, withGuestRecords, withInventory, withProgram, type Inventory } from "./store";
+import { choiceTag, validateProgramBooking } from "./program-rules";
+import { eraseProfile, expireProgram } from "./program-privacy";
+import { join } from "./program-members";
 import { visitorContact } from "./visitors";
 
 function secret() {
@@ -67,7 +70,7 @@ export function visitHistory(records: Reservation[]): VisitHistory[] {
       time: r.time,
       partySize: r.partySize,
       status: r.status,
-      team: supportedTeam(r.match),
+      team: venue.program.enabled ? choiceTag(r.match) : supportedTeam(r.match),
       teamUpdates: !!r.teamUpdates,
       guestKey: createHmac("sha256", secret())
         .update(`openres:venue-visit-history:${identity}`)
@@ -99,7 +102,7 @@ export function attestFixture(
   const captured = String(now.getTime());
   return { ...f, proof: `${captured}.${fixtureDigest(f, captured)}` };
 }
-function matchProvenance(
+export function matchProvenance(
   match: MatchPreference,
   now: Date,
 ): NonNullable<Reservation["provenance"]>["match"] {
@@ -151,6 +154,8 @@ export const createSchema = bookingSchema.extend({
   requestKey: z.string().uuid(),
   source: z.enum(["online", "phone", "walk_in"]).default("online"),
   waitlist: z.boolean().default(false),
+  join: z.boolean().default(false),
+  standingEmails: z.boolean().default(false),
 });
 const staffCreateSchema = createSchema.extend({
   requestKey: createSchema.shape.requestKey.optional(),
@@ -173,6 +178,7 @@ export async function createReservation(
   actor?: string,
   rateKey?: string,
   now = new Date(),
+  fulfill?: (inventory: Inventory) => void,
 ) {
   const input = (actor ? staffCreateSchema : createSchema).parse(raw);
   // Consume outside the inventory transaction: rejected bookings still cost an attempt.
@@ -184,10 +190,7 @@ export async function createReservation(
     ? createHash('sha256').update(input.requestKey).digest('hex')
     : undefined;
   const token = managementToken(input.id);
-  const result = await withInventory(
-    input.date,
-    input.id,
-    (inventory) => {
+  const reserve = (inventory: Inventory) => {
       const existing = inventory.reservations.find((r) => r.id === input.id);
       if (existing) {
         // Public IDs and contact details are not authentication. Legacy rows without
@@ -211,6 +214,13 @@ export async function createReservation(
           503,
         );
       validateSlot(input, settings, now, !!actor);
+      if (!actor && venue.program.enabled) {
+        validateProgramBooking(inventory.program, input, settings.duration, now);
+        if (matchProvenance(input.match, now).source === "supplied_fixture")
+          throw new BookingError("Refresh the fixture list before booking.", 409);
+        join(inventory.program, "booking", input, now);
+      }
+      if (actor && fulfill) fulfill(inventory);
       if (
         input.match.kind === "fixture" &&
         input.match.fixture.date !== input.date
@@ -327,8 +337,8 @@ export async function createReservation(
       }
       reservations.push(reservation);
       return { reservation, created: true };
-    },
-  );
+  };
+  const result = actor && fulfill ? await withProgram(reserve) : await withInventory(input.date, input.id, reserve);
   const pending = result.reservation.payment?.status === "pending" ? result.reservation.payment : null;
   if (!pending || actor) return { ...result, token };
   // The provider is called outside the inventory lock. A retry reaches the same payment.
@@ -422,14 +432,17 @@ export async function updateReservation(
       );
     // Consent is for one team: it ends when the guest withdraws it or is no longer with that team.
     const team = supportedTeam(next.match);
-    if (wantsUpdates === false || next.teamUpdates?.team !== team) delete next.teamUpdates;
-    if (wantsUpdates && team) next.teamUpdates = record.teamUpdates?.team === team ? record.teamUpdates : { team, at: next.updatedAt };
+    const changedSquad = venue.program.enabled && choiceTag(next.match) !== choiceTag(record.match);
+    if (changedSquad || wantsUpdates === false || next.teamUpdates?.team !== team) delete next.teamUpdates;
+    if (wantsUpdates && team) next.teamUpdates = !changedSquad && record.teamUpdates?.team === team ? record.teamUpdates : { team, at: next.updatedAt };
     const changesSlot =
       input.date !== undefined ||
       input.time !== undefined ||
       input.partySize !== undefined ||
       input.area !== undefined ||
       input.tableId !== undefined;
+    if (!actor && venue.program.enabled && (changesSlot || input.match || input.status === "confirmed"))
+      validateProgramBooking(inventory.program, next, next.duration, now);
     const seatsParty = input.status === "seated" && record.status !== "seated";
     const movesSeatedParty =
       !!actor &&
@@ -513,6 +526,8 @@ export async function updateReservation(
       if (!sameFixture || next.provenance.match.source === "supplied_fixture")
         next.provenance = { ...next.provenance, match: matchProvenance(next.match, now) };
     }
+    if (!actor && venue.program.enabled && input.match && next.provenance?.match.source === "supplied_fixture")
+      throw new BookingError("Refresh the fixture list before changing sides.", 409);
     next.history = [
       ...record.history,
       {
@@ -604,6 +619,7 @@ const PURGE_BATCH = 500;
  * bookings are never touched. Returns how many records changed and whether more remain.
  */
 export async function purgeExpired(actor = "System", now = new Date()) {
+  await withProgram(inventory => expireProgram(inventory, actor, now), false);
   const days = (await readSettings()).retentionDays ?? null;
   if (!days) return { removed: 0, more: false, retentionDays: null };
   const before = addDays(venueNow(now).date, -days);
@@ -645,6 +661,17 @@ export async function eraseGuest(id: string, actor: string, now = new Date()) {
   if (!target) throw new BookingError("Reservation not found.", 404);
   if (target.anonymizedAt) throw new BookingError("This guest's details were already removed.", 409);
   const contact = visitorContact(target);
+  if (contact) {
+    const result = await withProgram(inventory => {
+      const state = inventory.program;
+      if (!state.checkins.length && !state.members.length && !state.host.visits.length &&
+          !state.host.intents.length && !state.challenges.length && !venue.program.enabled) return null;
+      const current = inventory.reservations.find(r => r.id === id && !r.anonymizedAt);
+      if (!current) throw new BookingError("Refresh before erasing this profile.", 409);
+      return eraseProfile(inventory, current, actor, now, anonymized);
+    });
+    if (result) return result;
+  }
   return withGuestRecords(contact ? { kind: "contact", contact } : { kind: "id", id }, (inventory) => {
     const records = inventory.reservations.filter((record) => !record.anonymizedAt);
     if (!records.some((record) => record.id === id)) throw new BookingError("This reservation changed. Refresh before trying again.", 409);
@@ -685,6 +712,7 @@ export async function advanceWaitlist(date: string, now = new Date()): Promise<R
     for (const record of queue) {
       try {
         validateSlot(record, { ...settings, duration: record.duration }, now);
+        validateProgramBooking(inventory.program, record, record.duration, now);
       } catch {
         continue; // The requested time has passed or the day closed; staff can still seat them.
       }
@@ -855,7 +883,7 @@ export function supporterContacts(records: Reservation[]): SupporterContact[] {
   const latest = new Map<string, Reservation>();
   const visits = new Map<string, number>();
   for (const r of records) {
-    const team = supportedTeam(r.match);
+    const team = venue.program.enabled ? choiceTag(r.match) : supportedTeam(r.match);
     if (!team || !r.email || r.anonymizedAt) continue;
     const key = JSON.stringify([r.email, team]);
     if (r.status === "completed") visits.set(key, (visits.get(key) || 0) + 1);
@@ -864,14 +892,14 @@ export function supporterContacts(records: Reservation[]): SupporterContact[] {
   }
   return [...latest.entries()]
     .filter(([, r]) => r.teamUpdates)
-    .map(([key, r]) => ({ name: r.name, email: r.email, team: r.teamUpdates!.team, askedAt: r.teamUpdates!.at, lastBooked: r.date, visits: visits.get(key) || 0 }))
+    .map(([key, r]) => ({ name: r.name, email: r.email, team: venue.program.enabled ? choiceTag(r.match)! : r.teamUpdates!.team, askedAt: r.teamUpdates!.at, lastBooked: r.date, visits: visits.get(key) || 0 }))
     .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name));
 }
 /** Per team: how many distinct guests have booked with it, and how many of them may be emailed. */
 export function supporterTeams(records: Reservation[]) {
   const guests = new Map<string, Set<string>>();
   for (const r of records) {
-    const team = supportedTeam(r.match);
+    const team = venue.program.enabled ? choiceTag(r.match) : supportedTeam(r.match);
     if (!team || r.anonymizedAt) continue;
     const contact = visitorContact(r);
     guests.set(team, (guests.get(team) || new Set()).add(contact ? `${contact.kind}:${contact.value}` : r.id));

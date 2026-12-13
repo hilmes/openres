@@ -28,13 +28,13 @@ A seated overstay continues blocking its table until staff complete the visit. W
 
 ## Supporters
 
-The guest book distinguishes a reservation's stated side from a team tag. When a manager opens a guest, `GET /api/openres/supporters?profile=<reservation-id>` resolves the stored contact on the server. `readGuestReservations` uses the same email-first or phone-only rule as erasure and reads all retained visits for that contact. The access audit records the actor, operation, time, and row count. The profile response contains the season start, a conflict flag, and per-team progress.
+With the optional program disabled, the guest book derives tags and standing from native reservations. When a manager opens a guest, `GET /api/openres/supporters?profile=<reservation-id>` resolves the stored contact on the server. `readGuestReservations` uses the same email-first or phone-only rule as erasure and reads all retained visits for that contact. The access audit records the actor, operation, time, and row count. The profile response contains the season start, a conflict flag, and per-team progress.
 
 [`supporterProfile`](../src/lib/openres/supporter-profile.ts) accepts catalog fixtures with matching source ID and service date. A side edit preserves the original attestation if the signed fixture fields stay the same. A changed fixture needs its own proof. Confirmed, arrived, seated, and completed reservations contribute tags, except for pending or void deposits. Tags span retained history. Only completed matches through the current venue date earn credit in the current season. The fixture key combines service date and catalog ID. Multiple phones for one contact suppress the standings. Opposing completed choices for one fixture withhold that credit.
 
-The manager sees a fresh calculation each time they open the guest. Retention, erasure, and corrections change the next result without a second profile database. This calculation grants no permissions. Team filters and email exports still use the side recorded on the reservation.
+The manager sees a fresh calculation each time they open the guest. Retention, erasure and corrections change the next result. By default team filters and email exports use the recorded side. With the program enabled, opening a native reservation resolves the broader profile including verified external visits and door attendance. In that mode filters and exports use mapped squad labels. A door visit alone never grants email permission.
 
-A fixture match preference may carry `side` (`home` or `away`); `supportedTeam` resolves it to the team's name as the fixture spells it. `teamUpdates: { team, at }` on a reservation is the guest's consent to be emailed about that team. `updateReservation` drops it whenever the guest's team stops matching it, and refuses a staff request to set it. `supporterTally` (model) counts a service's booked guests per side; `supporterContacts` and `supporterTeams` (service) derive the manager's list from the reservations themselves, taking a guest's most recent booking per team, so there is no second copy of guest contact data to retain or erase.
+A fixture match preference may carry `side` (`home` or `away`); `supportedTeam` resolves it to the team's name as the fixture spells it. `teamUpdates: { team, at }` on a reservation is the guest's consent to be emailed about that team. `updateReservation` drops it whenever the guest's team stops matching it, and refuses a staff request to set it. `supporterTally` (model) counts a service's booked guests per side; `supporterContacts` and `supporterTeams` (service) derive the manager's list from the reservations themselves, taking a guest's most recent booking per team, with the optional program adding only matched, verified external choices to this projection.
 
 ## Deposits
 
@@ -42,7 +42,7 @@ A reservation's `payment` moves from `pending` to `paid`, then to `applied`, `re
 
 ## Adapters and extension points
 
-Email delivery is optional and isolated in `email.ts`; the bundled adapter uses a venue-configured Resend sender. Fixtures default to an operator-managed catalog with no outbound feed request. Replace that adapter explicitly if a venue needs a licensed provider feed, preserving source IDs and capture timestamps. A fixture attestation is not a screening promise.
+Email delivery is optional and isolated in `email.ts` and `program-mail.ts`. the bundled adapter uses a venue-configured Resend sender. Fixtures default to an operator-managed catalog with no outbound feed request. Replace that adapter explicitly if a venue needs a licensed provider feed, preserving source IDs and capture timestamps. A fixture attestation is not a screening promise.
 
 Staff authentication is portable and does not depend on the original venue's account system. SSO or passkeys can replace the adapter if role checks, revocation and server-enforced permissions remain intact. Production infrastructure and identity-provider setup are deployment responsibilities.
 
@@ -55,3 +55,13 @@ The application is MIT licensed. Dependency licenses remain their own and are re
 ## Known first-release work
 
 Individually expiring guest links, passkeys/SSO, multi-venue isolation, table combinations, overnight service, notification channels beyond email, and writing deposits to a point of sale, are not implemented. A retention period and physical tablet acceptance testing must precede a live venue rollout. These limits are surfaced in the README rather than represented as completed features.
+
+## Optional supporter flow
+
+The single-venue store keeps membership, door visits, scheduled holds, requests, external evidence, suppression hashes and delivery claims in the private `openres_program` row. The row has a revision for stale-write checks. `withProgram` serializes cross-visit mutations with the same PostgreSQL advisory lock or SQLite transaction used by inventory. History-dependent operations such as identity, standing and fulfillment load all retained native bookings. Operations that only need the program state skip that history. Cost grows with the venue's history. Test representative data before enabling it at scale.
+
+`program-rules.ts` validates the live catalog and held slots. Guest creation, edits that affect a slot or match, and waitlist offers all enforce the hold. Manager fulfillment rechecks the member, qualifying team, season and current release under the inventory lock. An external checkout creates only an intent. See [host import](host-import.md) for reconciliation, review and independent acknowledgments. Provider inventory and provider-side holds remain the host's responsibility.
+
+`program-book.ts` groups normalized contacts, attaches mobile-only evidence to an unambiguous address, and computes standings from retained evidence. A keyed venue ID identifies each profile. Managers may combine or separate roster views. Benefits and delivery use the original verified membership and contact evidence. Imported account flags never grant local permission. Squad tags serve as stable keys across aliases. Keep those keys stable when adding spellings or changing display names. Regular means three completed bookings in 45 days, lapsed means the last visit was over 90 days ago, repeat no-show means at least two, and large parties start at six guests.
+
+`program-members.ts` handles purpose-specific links and one pending request per membership and fixture. `program-mail.ts` computes recipients using venue-local dates, claims work under the transaction lock, rechecks eligibility before delivery and calls the provider outside the lock with a repeatable key. Failed claims can retry. Unfinished claims expire after 15 minutes. Preview returns counts and takes no claims.

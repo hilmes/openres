@@ -7,6 +7,9 @@ import {
   useState,
   type FormEvent,
 } from "react";
+import { Button } from "@ui-sdk/react/button";
+import { Input } from "@ui-sdk/react/input";
+import { Textarea } from "@ui-sdk/react/textarea";
 import { ArrowUpRight, CalendarDays, ChevronRight, Users } from "lucide-react";
 import {
   addDays,
@@ -18,6 +21,8 @@ import {
   supportedTeam,
   minutes,
   timeLabel,
+  timeSchema,
+  timeString,
   venueNow,
   type Area,
   type GuestReservation,
@@ -29,7 +34,9 @@ import { api, downloadCalendar, ErrorMessage, Modal } from "./shared";
 import { MatchPicker } from "./MatchPicker";
 import { usePaths } from "./paths";
 import { PaymentSlot } from "./payment";
+import { checkoutLink, inquiryLink, SupporterConsent, SupporterSide, VisitChoice, type FixtureSide } from "./ProgramBooking";
 import styles from "./openres.module.css";
+import programStyles from "./program-booking.module.css";
 
 type Availability = {
   slots: { time: string; areas: Area[] }[];
@@ -45,6 +52,8 @@ type Receipt = {
   token: string;
   emailed: boolean;
 };
+type BookingRoute = "native" | "external" | "request" | "inquiry" | "walk_in";
+type BookingStep = "entry" | "dining" | "match" | "fixture" | "side" | "details" | "handoff";
 export type BookingWidgetProps = {
   initialDate?: string;
   initialPartySize?: number;
@@ -70,8 +79,15 @@ export function BookingWidget({
   onBooked,
 }: BookingWidgetProps) {
   const paths = usePaths();
+  const program = venue.program.enabled;
+  const [visit, setVisit] = useState<"dining" | "match" | null>(
+    initialMatch?.kind === "none" ? "dining" : initialMatch || initialFixtureId ? "match" : null,
+  );
   const [match, setMatch] = useState<MatchPreference | null>(
-    initialMatch || (venue.features.fixtures || fixtures || initialFixtureId ? null : { kind: "none" }),
+    initialMatch || (program || venue.features.fixtures || fixtures || initialFixtureId ? null : { kind: "none" }),
+  );
+  const [side, setSide] = useState<FixtureSide | null>(
+    initialMatch?.kind === "fixture" ? initialMatch.side ?? null : null,
   );
   const [allowPrefill, setAllowPrefill] = useState(true);
   const [today] = useState(() => venueNow().date);
@@ -95,22 +111,114 @@ export function BookingWidget({
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [paying, setPaying] = useState<PaymentStep | null>(null);
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
   const [bookingError, setBookingError] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [requestReceived, setRequestReceived] = useState(false);
+  const [handoff, setHandoff] = useState("");
   const [notice, setNotice] = useState("");
   const [showAll, setShowAll] = useState(false);
   const requestId = useRef("");
   const requestKey = useRef("");
   const [refresh, setRefresh] = useState(0);
+  const [providerTimes, setProviderTimes] = useState<{ key: string; times: string[] | null } | null>(null);
+  const [arrivalChoice, setArrivalChoice] = useState<{ key: string; time: string } | null>(null);
+  const measured = useRef(new Set<BookingStep>());
+  const measure = useCallback((step: BookingStep) => {
+    if (!venue.program.enabled || !venue.program.measure || measured.current.has(step)) return;
+    measured.current.add(step);
+    void api(`${paths.api}/program`, {
+      method: "POST",
+      keepalive: true,
+      body: JSON.stringify({ action: "step", step }),
+    }).catch(() => {});
+  }, [paths.api]);
+  useEffect(() => {
+    if (visit) measure(visit);
+    else measure("entry");
+  }, [visit, measure]);
+  const firstDate = initialDate || today;
+  const clearSelection = useCallback(() => {
+    setSelection(null);
+    setArrivalChoice(null);
+    setShowAll(false);
+    setData(null);
+    setLoading(true);
+    setBookingError("");
+    setRequestReceived(false);
+    setHandoff("");
+  }, []);
   const chooseMatch = useCallback((choice: MatchPreference) => {
     setMatch(choice);
     if (choice.kind === "fixture") {
       setDate(choice.fixture.date);
-      setTimePreference(choice.fixture.time);
+      const kickoff = minutes(choice.fixture.time);
+      setTimePreference(program && kickoff >= 30 ? timeString(Math.floor((kickoff - 30) / 15) * 15) : choice.fixture.time);
+    } else if (program) {
+      setDate(firstDate);
+      setTimePreference(initialTime);
     }
-    setShowAll(false);
-  }, []);
+    if (program) {
+      setSide(choice.kind === "fixture" ? choice.side ?? null : null);
+      clearSelection();
+    } else setShowAll(false);
+  }, [program, firstDate, initialTime, clearSelection]);
+  const fixture = match?.kind === "fixture" ? match.fixture : undefined;
+  const team = supportedTeam(match);
+  const maxParty = program ? venue.program.maxParty : 8;
+  const largeParty = program && partySize > maxParty;
+  const opensOn = program && fixture?.opensOn && fixture.opensOn > venueNow().date ? fixture.opensOn : null;
+  const external = program && Boolean(venue.program.checkoutUrl);
+  const route: BookingRoute = !program ? "native"
+    : fixture?.bookingMode === "walk_in" ? "walk_in"
+    : largeParty || fixture?.bookingMode === "inquiry" || (external && match?.kind === "other") ? "inquiry"
+    : opensOn ? "request"
+    : external ? "external"
+    : "native";
+  const sideReady = !program || !fixture || side !== null;
+  const mobileRequired = program && (route === "request" || Boolean(fixture && venue.program.requireMobile));
+  const showNative = route === "native" && sideReady;
+  const nearKickoff = fixture && minutes(fixture.time) >= 30
+    ? timeString(Math.floor((minutes(fixture.time) - 30) / 15) * 15)
+    : undefined;
+  const timesKey = route === "external" && fixture && sideReady ? `${date}:${partySize}:${refresh}:${fixture.id}` : "";
+  const externalTimes = timesKey && providerTimes?.key === timesKey ? providerTimes.times : undefined;
+  const nearbyTimes = Array.isArray(externalTimes) && fixture
+    ? externalTimes.filter((time) => {
+      const delta = minutes(time) - minutes(fixture.time);
+      return delta >= -90 && delta <= 30;
+    })
+    : [];
+  const arrivalTarget = minutes(nearKickoff ?? fixture?.time ?? "00:00");
+  const nearestArrival = nearbyTimes.reduce<string | undefined>((nearest, time) => !nearest
+    || Math.abs(minutes(time) - arrivalTarget) < Math.abs(minutes(nearest) - arrivalTarget)
+    ? time : nearest, undefined);
+  const preferredArrival = arrivalChoice?.key === timesKey && nearbyTimes.includes(arrivalChoice.time)
+    ? arrivalChoice.time
+    : nearestArrival;
+  const handoffTime = preferredArrival ?? (externalTimes == null ? nearKickoff : undefined);
   useEffect(() => {
-    if (!match) return;
+    if (fixture) measure("fixture");
+    if (fixture && side) measure("side");
+  }, [fixture, side, measure]);
+  useEffect(() => {
+    if (!timesKey) return;
+    const controller = new AbortController();
+    api<{ times: string[] | null }>(
+      `${paths.api}/program/times?${new URLSearchParams({ date, partySize: String(partySize) })}`,
+      { signal: controller.signal },
+    ).then(({ times }) => {
+      if (!controller.signal.aborted) setProviderTimes({
+        key: timesKey,
+        times: Array.isArray(times) ? times.filter((time) => timeSchema.safeParse(time).success) : null,
+      });
+    }).catch(() => {
+      if (!controller.signal.aborted) setProviderTimes({ key: timesKey, times: null });
+    });
+    return () => controller.abort();
+  }, [timesKey, date, partySize, paths.api]);
+  useEffect(() => {
+    if (!match || !showNative) return;
     const abort = new AbortController();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- Clear old availability before fetching the newly selected date/party.
     setLoading(true);
@@ -120,7 +228,7 @@ export function BookingWidget({
       `${paths.api}/availability?date=${date}&partySize=${partySize}&area=${area}`,
       { signal: abort.signal },
     )
-      .then(setData)
+      .then((availability) => { if (!abort.signal.aborted) setData(availability); })
       .catch((e) => {
         if (!abort.signal.aborted) setError(e.message);
       })
@@ -128,20 +236,76 @@ export function BookingWidget({
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [date, partySize, area, refresh, match, paths.api]);
+  }, [date, partySize, area, refresh, match, paths.api, showNative]);
   const select = (time: string, waitlist = false) => {
     requestId.current = crypto.randomUUID();
     requestKey.current = crypto.randomUUID();
     setBookingError("");
+    setJoining(false);
     setSelection({ time, waitlist });
+    measure("details");
   };
   const book = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selection || busy) return;
-    setBusy(true);
+    if (!selection || !match || submitting.current) return;
     setBookingError("");
     const form = new FormData(event.currentTarget);
+    const canConsent = Boolean(team && (!program || fixture?.proof));
+    const consent = {
+      teamUpdates: canConsent && form.get("teamUpdates") === "on",
+      ...(program ? {
+        join: canConsent && venue.program.enrollment && form.get("join") === "on",
+        standingEmails: canConsent && venue.program.enrollment && form.get("standingEmails") === "on",
+      } : {}),
+    };
+    const phone = String(form.get("phone") ?? "");
+    if ((mobileRequired || ("join" in consent && consent.join)) && !/^\d{10,15}$/.test(phone.replace(/\D/g, ""))) {
+      setBookingError("Enter a mobile number with 10 to 15 digits.");
+      return;
+    }
+    submitting.current = true;
+    if (route === "external") {
+      const href = checkoutLink({ date, seats: partySize, time: handoffTime });
+      setHandoff(href);
+      setSelection(null);
+      measure("handoff");
+      window.open(href, "_blank", "noopener,noreferrer");
+      void api(`${paths.api}/program`, {
+        method: "POST",
+        keepalive: true,
+        body: JSON.stringify({
+          action: "intent",
+          id: requestId.current,
+          match,
+          partySize,
+          time: handoffTime ?? selection.time,
+          email: form.get("email"),
+          phone,
+          ...consent,
+        }),
+      }).catch(() => {});
+      submitting.current = false;
+      return;
+    }
+    setBusy(true);
     try {
+      if (route === "request") {
+        await api(`${paths.api}/program`, {
+          method: "POST",
+          body: JSON.stringify({
+            action: "request",
+            id: requestId.current,
+            match,
+            partySize,
+            name: form.get("name"),
+            email: form.get("email"),
+            phone,
+          }),
+        });
+        setSelection(null);
+        setRequestReceived(true);
+        return;
+      }
       const result = await api<Receipt & Partial<PaymentStep>>(`${paths.api}/reservations`, {
         method: "POST",
         body: JSON.stringify({
@@ -153,11 +317,11 @@ export function BookingWidget({
           area,
           name: form.get("name"),
           email: form.get("email"),
-          phone: form.get("phone"),
+          phone,
           notes: form.get("notes"),
           website: form.get("website"),
           match,
-          teamUpdates: form.get("teamUpdates") === "on",
+          ...consent,
           waitlist: selection.waitlist,
         }),
       });
@@ -173,6 +337,7 @@ export function BookingWidget({
     } catch (e) {
       setBookingError((e as Error).message);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -195,7 +360,7 @@ export function BookingWidget({
       setBusy(false);
     }
   };
-  const due = match && !selection?.waitlist && data?.deposit ? depositDue({ partySize, match }, { deposit: data.deposit }) : 0;
+  const due = showNative && match && !selection?.waitlist && data?.deposit ? depositDue({ partySize, match }, { deposit: data.deposit }) : 0;
   const copyLink = useCallback(async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -215,31 +380,92 @@ export function BookingWidget({
   const managementLink = receipt
     ? `${typeof window !== "undefined" ? window.location.origin : ""}${paths.manage}#${receipt.reservation.id}.${receipt.token}`
     : "";
+  const selectDining = () => {
+    if (external && !largeParty) {
+      measure("dining");
+      return;
+    }
+    setVisit("dining");
+    chooseMatch({ kind: "none" });
+  };
+  const resetVisit = () => {
+    setVisit(null);
+    setMatch(null);
+    setSide(null);
+    setAllowPrefill(false);
+    setDate(firstDate);
+    setTimePreference(initialTime);
+    setPartySize(initialPartySize);
+    setArea("any");
+    clearSelection();
+  };
+  const updatePartySize = (value: number) => {
+    setPartySize(value);
+    if (program) clearSelection();
+  };
+  const guests = (
+    <label>
+      <span>
+        <Users size={14} /> Guests
+      </span>
+      <select value={partySize} onChange={(event) => updatePartySize(Number(event.target.value))}>
+        {Array.from({ length: maxParty }, (_, i) => (
+          <option key={i + 1} value={i + 1}>
+            {i + 1} {i ? "guests" : "guest"}
+          </option>
+        ))}
+        {program && <option value={Math.max(partySize, maxParty + 1)}>{maxParty + 1} or more guests</option>}
+      </select>
+    </label>
+  );
+  const inquiryHref = program ? inquiryLink({ date, seats: partySize, time: fixture?.time }, fixture) : "";
+  const needsPhone = mobileRequired || joining;
+  const selectionTitle = route === "request" ? "Request early access"
+    : route === "external" ? "Your contact details"
+    : selection?.waitlist ? "Join the waitlist"
+    : `Reserve at ${venue.name}`;
   return (
     <div
       className={`${styles.guest} ${styles.widget} ${className}`}
       data-openres-private
     >
-      {!match ? (
+      {program && !visit ? (
+        <VisitChoice
+          diningLink={external && !largeParty ? checkoutLink({ date: initialDate, seats: partySize }) : undefined}
+          inquiryHref={inquiryLink({ date: initialDate, seats: initialPartySize > maxParty ? initialPartySize : undefined })}
+          onDining={selectDining}
+          onMatch={() => setVisit("match")}
+        />
+      ) : !match ? (
         <MatchPicker
           fixtures={fixtures}
           initialFixtureId={allowPrefill ? initialFixtureId : undefined}
           onSelect={chooseMatch}
+          onBack={program ? resetVisit : undefined}
         />
       ) : (
         <>
-          {(venue.features.fixtures || fixtures || initialMatch || initialFixtureId) && <div className={styles.chosenMatch}>
+          {(program || venue.features.fixtures || fixtures || initialMatch || initialFixtureId) && <div className={styles.chosenMatch}>
             <div>
-              <small>MATCH PREFERENCE</small>
-              <strong>{matchLabel(match)}</strong>
+              {(!program || match.kind !== "none") && <small>MATCH PREFERENCE</small>}
+              <strong>{program && match.kind === "none" ? "Food and drinks" : matchLabel(match)}</strong>
               {match.kind === "fixture" && (
                 <small>
                   {dateLabel(match.fixture.date)} ·{" "}
                   {timeLabel(match.fixture.time)} kickoff
                 </small>
               )}
+              {program && fixture?.screening && <small>{fixture.screening === "confirmed" ? "Screening confirmed" : "Screening expected, confirmation pending"}</small>}
+              {program && fixture?.arrivalNote && <small>{fixture.arrivalNote}</small>}
             </div>
-            {match.kind === "fixture" && (
+            {program && fixture && route !== "walk_in" && (
+              <SupporterSide fixture={fixture} side={side} onChange={(choice) => {
+                setSide(choice);
+                setMatch(choice === "neutral" ? { kind: "fixture", fixture } : { kind: "fixture", fixture, side: choice });
+                clearSelection();
+              }} />
+            )}
+            {!program && match.kind === "fixture" && (
               <fieldset className={styles.sidePicker}>
                 <legend>Who are you with?</legend>
                 {([["home", match.fixture.home], ["away", match.fixture.away], [undefined, "Neutral"]] as const).map(([side, label]) => (
@@ -255,34 +481,107 @@ export function BookingWidget({
                 <small>Optional. It tells {venue.name} who to expect.</small>
               </fieldset>
             )}
-            <button
+            <Button
               className={styles.textButton}
               onClick={() => {
                 setAllowPrefill(false);
+                if (program) {
+                  if (visit === "dining") resetVisit();
+                  else {
+                    setMatch(null);
+                    setSide(null);
+                    clearSelection();
+                  }
+                  return;
+                }
                 setMatch(null);
                 setData(null);
               }}
             >
               Change
-            </button>
+            </Button>
           </div>}
+          {program && !showNative && (
+            <section className={`${styles.booking} ${programStyles.offer}`} aria-label="Booking options">
+              {route === "walk_in" ? (
+                <p>Walk in for this match. Seating is first come, first served.</p>
+              ) : (
+                <>
+                  {route === "request" && opensOn && <p>Supporters can request early access. Public booking opens on {dateLabel(opensOn)}.</p>}
+                  {route !== "inquiry" && !sideReady ? (
+                    <p>Choose a team or Neutral to continue.</p>
+                  ) : (
+                    <>
+                      <div className={styles.formGrid}>{guests}</div>
+                      {route === "inquiry" && <>
+                        <p>{largeParty ? "Ask the venue about seating for your group." : "Contact the venue to arrange this viewing."}</p>
+                        <Button className={styles.primaryButton} render={<a href={inquiryHref} />}>
+                          {largeParty ? "Ask about a large party" : "Ask about this match"} <ArrowUpRight size={15} aria-hidden="true" />
+                        </Button>
+                      </>}
+                      {route === "request" && (
+                        requestReceived ? (
+                          <p role="status">If eligible, check your email to verify this request. No table is reserved yet.</p>
+                        ) : team && fixture?.proof ? (
+                          <Button className={styles.primaryButton} onClick={() => select(fixture.time)}>
+                            Request early access <ChevronRight size={15} aria-hidden="true" />
+                          </Button>
+                        ) : (
+                          <p>Early access is for verified supporters of a team in this match.</p>
+                        )
+                      )}
+                      {route === "external" && fixture && (
+                        handoff ? (
+                          <>
+                            <p role="status">Finish your reservation on the booking provider’s site.</p>
+                            <Button className={styles.secondaryButton} render={<a href={handoff} target="_blank" rel="noopener noreferrer" />}>
+                              Open booking provider again <ArrowUpRight size={15} aria-hidden="true" />
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <fieldset className={`${styles.sidePicker} ${programStyles.arrival}`}>
+                              <legend>Arrival near kickoff</legend>
+                              <div aria-live="polite">
+                                {externalTimes === undefined && <p>Checking times around kickoff…</p>}
+                                {externalTimes === null && <p>{nearKickoff ? `Suggested arrival is ${timeLabel(nearKickoff)}. ` : ""}Check available times with the booking provider.</p>}
+                                {Array.isArray(externalTimes) && nearbyTimes.length === 0 && <p>No times are showing around kickoff. Check the booking provider for other times.</p>}
+                              </div>
+                              {nearbyTimes.sort().map((time) => (
+                                <Button key={time} aria-pressed={time === handoffTime} onClick={() => setArrivalChoice({ key: timesKey, time })}>
+                                  {timeLabel(time)}
+                                </Button>
+                              ))}
+                              {externalTimes === null && (
+                                <Button className={styles.textButton} onClick={() => setRefresh((value) => value + 1)}>Check times again</Button>
+                              )}
+                            </fieldset>
+                            <Button
+                              className={styles.primaryButton}
+                              disabled={externalTimes === undefined}
+                              onClick={() => select(handoffTime ?? fixture.time)}
+                            >
+                              Continue <ChevronRight size={15} aria-hidden="true" />
+                            </Button>
+                          </>
+                        )
+                      )}
+                      {route === "external" && !fixture && (
+                        <Button className={styles.primaryButton} onClick={() => measure("handoff")} render={<a href={checkoutLink({ date, seats: partySize })} target="_blank" rel="noopener noreferrer" />}>
+                          Book food and drinks <ArrowUpRight size={15} aria-hidden="true" />
+                        </Button>
+                      )}
+                    </>
+                  )}
+                  {route !== "inquiry" && <p className={styles.bookingFoot}>Bringing more than {maxParty} guests? <a href={inquiryHref}>Ask about a large party</a>.</p>}
+                </>
+              )}
+            </section>
+          )}
+          {showNative && (
           <section aria-label={`Reserve at ${venue.name}`} className={styles.booking}>
             <div className={styles.formGrid}>
-              <label>
-                <span>
-                  <Users size={14} /> Guests
-                </span>
-                <select
-                  value={partySize}
-                  onChange={(e) => setPartySize(Number(e.target.value))}
-                >
-                  {Array.from({ length: 8 }, (_, i) => (
-                    <option key={i} value={i + 1}>
-                      {i + 1} {i ? "guests" : "guest"}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              {guests}
               <label>
                 <span>
                   <CalendarDays size={14} /> Date
@@ -305,7 +604,7 @@ export function BookingWidget({
             </div>
             <div className={styles.formGrid}>
               <label>
-                <span>Near</span>
+                <span>{program && fixture ? "Preferred arrival" : "Near"}</span>
                 <input
                   type="time"
                   step={900}
@@ -328,6 +627,7 @@ export function BookingWidget({
                 </select>
               </label>
             </div>
+            {program && fixture && nearKickoff && <p className={programStyles.cue}>Suggested arrival is {timeLabel(nearKickoff)}. Kickoff is at {timeLabel(fixture.time)}.</p>}
             <div
               className={styles.availability}
               aria-live="polite"
@@ -367,14 +667,14 @@ export function BookingWidget({
                 <>
                   <div className={styles.slots}>
                     {slots.map((slot) => (
-                      <button
+                      <Button
                         key={slot.time}
                         aria-label={`Reserve at ${timeLabel(slot.time)}`}
                         onClick={() => select(slot.time)}
                       >
                         <strong>{timeLabel(slot.time)}</strong>
                         <span>{area === "any" ? "Table" : AREAS[area]}</span>
-                      </button>
+                      </Button>
                     ))}
                   </div>
                   {data.slots.length > 9 && (
@@ -402,19 +702,20 @@ export function BookingWidget({
                   <strong>Need another time?</strong>
                   <p>Request a spot on the waitlist.</p>
                 </div>
-                <button
+                <Button
                   className={styles.secondaryButton}
                   onClick={() => select(timePreference, true)}
                 >
                   Join waitlist
-                </button>
+                </Button>
               </div>
             )}
             <p className={styles.bookingFoot}>
-              For parties of more than 8, <a href={`mailto:${venue.contactEmail}`}>contact the venue</a>.{" "}
+              For parties of more than {maxParty}, <a href={program ? inquiryHref : `mailto:${venue.contactEmail}`}>{program ? "ask about a large party" : "contact the venue"}</a>.{" "}
               <a href={`mailto:${venue.contactEmail}`}>Need help?</a>
             </p>
           </section>
+          )}
         </>
       )}
       <span className={styles.notice} role="status">
@@ -423,9 +724,7 @@ export function BookingWidget({
       {selection && (
         <Modal
           busy={busy}
-          title={
-            selection.waitlist ? "Join the waitlist" : `Reserve at ${venue.name}`
-          }
+          title={selectionTitle}
           onClose={() => {
             if (!busy) setSelection(null);
           }}
@@ -434,12 +733,14 @@ export function BookingWidget({
             <div className={styles.bookingSummary}>
               <strong>{venue.name}</strong>
               <span>
-                {dateLabel(date)} · {timeLabel(selection.time)} · {partySize}{" "}
-                guests
+                {dateLabel(date)} · {route === "external" && !handoffTime ? "Choose a time at checkout" : timeLabel(selection.time)} · {partySize}{" "}
+                {partySize === 1 ? "guest" : "guests"}
               </span>
               {(venue.features.fixtures || (match && match.kind !== "none")) && <small>{matchLabel(match || undefined)}</small>}
               <small>
-                {selection.waitlist
+                {route === "request" ? "If eligible, verify the request by email. Staff confirm tables separately."
+                  : route === "external" ? "You’ll confirm your table on the booking provider’s site."
+                  : selection.waitlist
                   ? "A waitlist request is not a confirmed reservation."
                   : `${data?.duration || 90} minute visit · ${venue.timeZone}`}
               </small>
@@ -464,55 +765,61 @@ export function BookingWidget({
                 />
               </label>
             )}
-            <label>
+            {route !== "external" && <label>
               Full name
-              <input
+              <Input
                 name="name"
                 autoComplete="name"
+                data-agent-secret
                 required
                 minLength={2}
                 maxLength={100}
                 placeholder="Your first and last name"
               />
-            </label>
+            </label>}
             <div className={styles.formGrid}>
               <label>
                 Email
-                <input
+                <Input
                   name="email"
                   type="email"
                   autoComplete="email"
+                  data-agent-secret
                   required
                   maxLength={254}
                   placeholder="you@example.com"
                 />
               </label>
               <label>
-                Phone (optional)
-                <input
+                {needsPhone ? "Mobile number" : "Phone (optional)"}
+                <Input
                   name="phone"
                   type="tel"
                   autoComplete="tel"
+                  data-agent-secret
+                  required={needsPhone}
                   minLength={7}
                   maxLength={32}
                   placeholder="(212) 555-0100"
                 />
               </label>
             </div>
-            <label>
+            {route === "native" && <label>
               Seating requests (optional)
-              <textarea
+              <Textarea
                 name="notes"
+                data-agent-secret
                 defaultValue={initialNotes}
                 maxLength={1000}
                 rows={3}
                 placeholder="Anything we need to arrange for this visit?"
               />
-            </label>
-            {supportedTeam(match) && (
+            </label>}
+            {program && route !== "request" && team && fixture?.proof && <SupporterConsent key={`${fixture.id}:${side}`} team={team} onJoinChange={setJoining} />}
+            {!program && team && (
               <label className={styles.checkRow}>
                 <input type="checkbox" name="teamUpdates" />
-                <span>Email me when {supportedTeam(match)} are showing at {venue.name} again. Optional; you can stop it from your reservation link.</span>
+                <span>Email me when {team} are showing at {venue.name} again. Optional; you can stop it from your reservation link.</span>
               </label>
             )}
             <label className={styles.honeypot} aria-hidden="true">
@@ -521,18 +828,33 @@ export function BookingWidget({
             </label>
             <ErrorMessage error={bookingError} />
             <p className={styles.finePrint}>
-              Contact details are used to manage your reservation. {venue.name}{" "}
-              keeps venue-only visit history. You can change or cancel using
-              your private confirmation link.
+              {route === "external"
+                ? `Use the same contact details at checkout so ${venue.name} can match your booking to your selection.`
+                : route === "request" ? "We use your email and mobile number to verify your supporter standing."
+                : `Contact details are used to manage your reservation. ${venue.name} keeps venue-only visit history. You can change or cancel using your private confirmation link.`}
+              {program && fixture && route !== "request" && <> We record your selection on matched visits and count completed matches toward club standing. Joining and email updates are optional.</>}
+              {program && venue.program.privacyUrl && <> <a href={venue.program.privacyUrl}>Privacy policy</a>.</>}
             </p>
-            <button className={styles.primaryButton} disabled={busy}>
+            <Button
+              type="submit"
+              className={styles.primaryButton}
+              disabled={busy}
+              data-agent-confirm={
+                route === "request" ? "Sends an early-access request to the venue"
+                  : route === "external" ? "Sends your match and contact details to the venue and opens its booking provider"
+                  : selection.waitlist ? "Sends your waitlist request"
+                  : due > 0 ? "Holds your table and opens the deposit form" : "Confirms your reservation"
+              }
+            >
               {busy
                 ? "Saving your spot…"
+                : route === "request" ? "Send early-access request"
+                : route === "external" ? "Continue to booking provider"
                 : selection.waitlist
                   ? "Join the waitlist"
                   : due > 0 ? "Continue to deposit" : "Confirm reservation"}
-              <ChevronRight size={16} />
-            </button>
+              <ChevronRight size={16} aria-hidden="true" />
+            </Button>
           </form>
         </Modal>
       )}
@@ -584,11 +906,12 @@ export function BookingWidget({
                 ? "Your confirmation email is on its way."
                 : "Email was not sent. Save your private link below to manage this reservation."}
             </p>
-            <a href={managementLink} className={styles.primaryButton}>
+            <a href={managementLink} className={styles.primaryButton} data-agent-hidden>
               Manage your reservation <ArrowUpRight size={16} />
             </a>
             <button
               className={styles.secondaryButton}
+              data-agent-hidden
               onClick={() => copyLink(managementLink)}
             >
               Copy private reservation link

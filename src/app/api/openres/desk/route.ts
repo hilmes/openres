@@ -1,7 +1,10 @@
+import { venue } from "@/config/venue";
+import { buildBook } from "@/lib/openres/program-book";
 import { z } from "zod";
 import { body, handle, json, staffAccess } from "@/lib/openres/http";
 import { dateSchema, venueNow } from "@/lib/openres/model";
 import {
+  withProgram,
   readReservations,
   readVisitSummaries,
   readSettings,
@@ -41,7 +44,16 @@ export async function GET(request: Request) {
         "guest_history_view",
         `records=${reservations.length}`,
       );
+    const standings = venue.program.enabled && venue.program.enrollment && params.get("view") !== "guests" && date === venueNow().date
+      ? await withProgram(inventory => {
+        const book = buildBook(inventory, date);
+        return Object.fromEntries(reservations.flatMap(r => {
+          const standing = book.recognition(r);
+          return standing ? [[r.id, standing]] : [];
+        }));
+      }) : undefined;
     return json({
+      standings,
       reservations: params.get("view") === "guests" ? [] : reservations,
       ...(params.get("view") === "guests"
         ? { visits: visitHistory(reservations) }

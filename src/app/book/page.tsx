@@ -9,5 +9,5 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const date = dateSchema.safeParse(params.date);
   const time = timeSchema.safeParse(params.time);
   const size = Number(params.partySize);
-  return <GuestPage local={localMode()} initialDate={date.success ? date.data : undefined} initialTime={time.success ? time.data : undefined} initialPartySize={Number.isInteger(size) && size >= 1 && size <= 8 ? size : 2} initialFixtureId={typeof params.fixture === 'string' ? params.fixture : undefined} />;
+  return <GuestPage local={localMode()} initialDate={date.success ? date.data : undefined} initialTime={time.success ? time.data : undefined} initialPartySize={Number.isInteger(size) && size >= 1 && size <= (venue.program.enabled ? 200 : 8) ? size : 2} initialFixtureId={typeof params.fixture === 'string' ? params.fixture : undefined} />;
 }

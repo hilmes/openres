@@ -1,0 +1,351 @@
+.desk {
+  width: 100%;
+  max-width: 76rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+
+.header,
+.panel,
+.section,
+.field,
+.cards,
+.stack {
+  display: grid;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.header {
+  gap: 0.35rem;
+  margin-bottom: 1.25rem;
+}
+
+.desk :is(h1, h2, h3, h4, p, dl, dd) {
+  margin: 0;
+}
+
+.header h1 {
+  font-size: clamp(1.7rem, 4vw, 2.25rem);
+  letter-spacing: -0.025em;
+}
+
+.desk h3 {
+  font-size: 1.2rem;
+}
+
+.desk h4 {
+  font-size: 1rem;
+}
+
+.meta,
+.desk small {
+  color: var(--muted);
+  font-size: 0.83rem;
+  line-height: 1.45;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding-block: 0.25rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 1rem;
+}
+
+.tab,
+.button,
+.control,
+.option {
+  min-height: 2.75rem;
+  border: 1px solid var(--control-border);
+  border-radius: 0.4rem;
+  padding: 0.55rem 0.75rem;
+  background: var(--surface);
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.tab {
+  padding-inline: 0.9rem;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 650;
+}
+
+.tab[data-selected],
+.tab[aria-selected="true"],
+.button[data-primary] {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.tab:hover,
+.button:hover:not(:disabled),
+.control:hover,
+.option[data-highlighted] {
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+
+.button:disabled,
+.control:disabled,
+.button[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+.row,
+.actions,
+.cardHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.cardHeader {
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.row {
+  justify-content: space-between;
+}
+
+.field {
+  gap: 0.35rem;
+  align-content: start;
+}
+
+.field label,
+.label {
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.control {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.55rem;
+  text-align: start;
+  width: 100%;
+}
+
+.selectValue {
+  min-width: 0;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.options {
+  padding: 0.25rem;
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--control-border);
+  border-radius: 0.4rem;
+  min-width: min(var(--anchor-width, 12rem), calc(100vw - 2rem));
+  max-width: min(32rem, calc(100vw - 2rem));
+  max-height: min(var(--available-height, 16rem), 16rem);
+  overflow: auto;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  padding-block: 0.4rem;
+  background: transparent;
+  border-color: transparent;
+  cursor: pointer;
+}
+
+.option[data-selected] {
+  font-weight: 700;
+  color: var(--accent-hover);
+}
+
+.section {
+  padding: clamp(0.8rem, 2vw, 1.3rem);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+}
+
+.cards,
+.fields,
+.stats {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+}
+
+.fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+}
+
+.roster {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 0.9rem;
+  align-items: start;
+}
+
+.list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list > li {
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.list > li:first-child {
+  border-top: 0;
+}
+
+.list > li > div + div {
+  margin-top: 0.25rem;
+}
+
+.person {
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 0.75rem 0.8rem;
+  text-align: start;
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: 0.4rem;
+}
+
+.person[aria-pressed="true"] {
+  background: var(--accent-wash);
+  border-color: var(--accent);
+}
+
+.stats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+
+.stats > div {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: var(--paper);
+}
+
+.stats dt {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.stats dd {
+  font-size: 1.2rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.tableWrap {
+  overflow-x: auto;
+}
+
+.table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 0.9rem;
+}
+
+.table :is(th, td) {
+  padding: 0.6rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+
+.table thead th {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.feedback,
+.error {
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.35rem;
+  line-height: 1.4;
+}
+
+.feedback {
+  color: var(--positive);
+  background: var(--positive-wash);
+}
+
+.error {
+  color: var(--error);
+  background: var(--error-wash);
+}
+
+@media (max-width: 46rem) {
+  .roster {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.formAction {
+  align-self: end;
+}
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 68%);
+}
+
+.dialog {
+  display: grid;
+  gap: 1rem;
+  width: min(calc(100% - 2rem), 29rem);
+  padding: 1.3rem;
+  border: 1px solid var(--control-border);
+  border-radius: 0.5rem;
+  color: var(--ink);
+  background: var(--surface-raised);
+}
+
+.dialog :is(h2, p) {
+  margin: 0;
+}
+
+.details {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.details > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.details dt {
+  color: var(--muted);
+}

@@ -38,3 +38,9 @@ CREATE INDEX IF NOT EXISTS openres_completed_email_idx
 CREATE INDEX IF NOT EXISTS openres_completed_phone_idx
   ON openres_reservations ((regexp_replace(COALESCE(payload->>'phone', ''), '[^0-9]', '', 'g')), service_date)
   WHERE payload->>'status' = 'completed' AND trim(email) = '';
+
+-- Separate from public settings and from the booking inventory.
+CREATE TABLE IF NOT EXISTS openres_program (
+  id integer PRIMARY KEY CHECK (id = 1),
+  payload jsonb NOT NULL
+);

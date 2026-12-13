@@ -10,7 +10,7 @@ export type SupporterProfile = {
 
 type Policy = NonNullable<typeof venue.supporters>;
 
-function teamTag(name: string, competition: string, policy: Policy) {
+export function teamTag(name: string, competition: string, policy: Policy) {
   if (!policy.teams.length) return name;
   const rules = policy.teams.filter(rule => rule.name === name);
   return rules.find(rule => rule.competition === competition)?.tag

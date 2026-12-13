@@ -54,6 +54,9 @@ import { tableReservationAt } from "./FloorMap";
 import { ShiftFloor } from "./ShiftFloor";
 import { SettingsPanel } from "./SettingsPanel";
 import { usePaths } from "./paths";
+import { Button } from "@ui-sdk/react/button";
+import { SupporterDesk } from "./SupporterDesk";
+import { standingLabel, type ServiceStanding } from "./SupporterDeskControls";
 import { SupporterPanel, SupporterStanding, SupporterTally } from "./Supporters";
 import styles from "./openres.module.css";
 
@@ -61,11 +64,12 @@ type DeskData = {
   reservations: Reservation[];
   visits?: VisitHistory[];
   visitSummaries?: Record<string, VisitSummary>;
+  standings?: Record<string, ServiceStanding>;
   settings: Settings;
   manager: boolean;
   local: boolean;
 };
-type Tab = "reservations" | "waitlist" | "guests" | "settings";
+type Tab = "reservations" | "waitlist" | "guests" | "supporters" | "settings";
 const DEPOSIT_LABEL = {
   pending: "not yet paid. The table is held until the time to pay runs out.",
   paid: "paid. Take it off the bill when the party settles.",
@@ -472,6 +476,15 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
+  const expireDesk = useCallback(() => {
+    hidden.current = true;
+    generation.current++;
+    setData(null);
+    setSelectedId(null);
+    setGuest(null);
+    setError("Sign in to continue.");
+    setPrivacyPaused(true);
+  }, []);
   async function lockDesk() {
     hidden.current = true;
     generation.current++;
@@ -498,6 +511,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
   const settings = data?.settings || DEFAULT_SETTINGS;
   const selected = reservations.find((r) => r.id === selectedId);
   const selectedVisits = selected ? data?.visitSummaries?.[selected.id] : undefined;
+  const selectedStanding = selected ? data?.standings?.[selected.id] : undefined;
   const active = reservations.filter((r) =>
     ["confirmed", "arrived", "seated"].includes(r.status),
   );
@@ -620,6 +634,9 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
     ...(data?.manager
       ? [{ id: "guests" as Tab, label: "Guest book", icon: Users }]
       : []),
+    ...(venue.program?.enabled && data
+      ? [{ id: "supporters" as Tab, label: "Supporter desk", icon: Users }]
+      : []),
     ...(data?.manager
       ? [{ id: "settings" as Tab, label: "Settings", icon: Settings2 }]
       : []),
@@ -655,13 +672,13 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
         </a>
         <nav aria-label="Reservation desk">
           {tabs.map((t) => (
-            <button
+            <Button
               key={t.id}
               aria-current={tab === t.id ? "page" : undefined}
               onClick={() => changeTab(t.id)}
             >
               {t.label}
-            </button>
+            </Button>
           ))}
         </nav>
         <button className={styles.lockDesk} onClick={lockDesk}>
@@ -673,7 +690,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
       </header>
       <div className={styles.leanShell}>
         <main className={styles.deskMain}>
-          <div className={styles.deskTitle}>
+          {tab !== "supporters" && <div className={styles.deskTitle}>
             <h1>
               {tab === "reservations"
                 ? "Reservations"
@@ -697,7 +714,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                 {tab === "waitlist" ? "Add guest" : "Add reservation"}
               </button>
             )}
-          </div>
+          </div>}
           <ErrorMessage error={error} />
           {notice && (
             <p className={styles.inlineNotice} role="status">
@@ -711,7 +728,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
               </button>
             </p>
           )}
-          {tab !== "settings" && (
+          {tab !== "settings" && tab !== "supporters" && (
             <>
               <div className={styles.toolbar}>
                 {tab !== "guests" && (
@@ -975,6 +992,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                                   <strong>
                                     {r.name}
                                     {!!data?.visitSummaries?.[r.id]?.completedVisits && <span className={styles.returning}>Returning · {data.visitSummaries[r.id].completedVisits} prior visits</span>}
+                                    {data?.standings?.[r.id] && <span className={styles.returning}>{standingLabel(data.standings[r.id])}</span>}
                                     {r.occasion && <em>{r.occasion}</em>}
                                     {r.payment && ["pending", "paid"].includes(r.payment.status) && <span className={styles.returning}>Deposit {r.payment.status === "paid" ? "paid" : "not yet paid"}</span>}
                                     {liveOffer(r) && <span className={styles.returning}>Table {r.offer!.tableId} offered until {offerTime(r.offer!.expiresAt)}</span>}
@@ -1007,6 +1025,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                         <ShiftFloor
                           reservations={reservations}
                           visitSummaries={data?.visitSummaries}
+                          standings={data?.standings}
                           parties={filtered}
                           settings={settings}
                           time={floorTime}
@@ -1103,6 +1122,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                           {selectedVisits?.lastVisit && <p>Last visit · {dateLabel(selectedVisits.lastVisit)}</p>}
                           <small>{selectedVisits?.matchedBy ? `Matched by booking ${selectedVisits.matchedBy}. Shared contact details can represent different guests.` : "No matching contact evidence. Guests are never linked by name alone."}</small>
                         </section>
+                        {selectedStanding && <p className={styles.returning} aria-label="Prior supporter standing">{standingLabel(selectedStanding)}</p>}
                         <div className={styles.detailContacts}>
                           {selected.email && (
                             <a href={`mailto:${selected.email}`}>
@@ -1334,6 +1354,9 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
               )}
             </>
           )}
+          {tab === "supporters" && venue.program?.enabled && data && (
+            <SupporterDesk manager={data.manager} onUnauthorized={expireDesk} onChanged={() => { void load(true); }} />
+          )}
           {tab === "settings" && data?.manager && (
             <SettingsPanel
               key={date}
@@ -1341,14 +1364,14 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
               onSaved={() => load(true)}
             />
           )}
-          <footer className={styles.deskFooter}>
+          {tab !== "supporters" && <footer className={styles.deskFooter}>
             <span>
               {tab === "guests"
                 ? "Most recent 5,000 reservations"
                 : "Refreshes every 15 seconds"}
             </span>
             <span>All times {venue.timeZone}</span>
-          </footer>
+          </footer>}
         </main>
       </div>
       {newOpen && (
