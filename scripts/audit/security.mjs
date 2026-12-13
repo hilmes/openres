@@ -62,6 +62,18 @@ export async function security(c) {
   assert.equal(created.status, 201); c.created = created.data; c.input = input;
   const path = `/api/openres/reservations/${input.id}`;
   const headers = { Authorization: `Bearer ${created.data.token}` };
+  await check('only managers can read supporter profiles and the audit stores a count', async () => {
+    const url = `/api/openres/supporters?profile=${input.id}`;
+    assert.equal((await request(url, { headers })).status, 401);
+    assert.equal((await request(url, { cookie: host.cookie })).status, 403);
+    const profile = await request(url, { cookie: manager.cookie });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(profile.data.profile.teams, []);
+    assert(!profile.text.includes(input.email) && !profile.text.includes(input.notes));
+    const { rows } = await client.query("SELECT scope FROM openres_access_audit WHERE action='supporter_profile_view'");
+    assert.deepEqual(rows, [{ scope: 'records=1' }]);
+  });
   await check('guest capability is required and bound to a single reservation', async () => {
     assert.equal((await request(path)).status, 401);
     assert.equal((await request(path, { headers: { Authorization: `Bearer ${created.data.token}x` } })).status, 401);

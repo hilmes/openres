@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine } from "lucide-react";
 import { supporterTally, timeLabel, type Reservation } from "@/lib/openres/model";
+import type { SupporterProfile } from "@/lib/openres/supporter-profile";
 import { api } from "./shared";
 import { usePaths } from "./paths";
 import styles from "./openres.module.css";
@@ -23,6 +24,37 @@ export function SupporterTally({ reservations }: { reservations: Reservation[] }
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+/** Mounted only while a manager has a guest's history open. */
+export function SupporterStanding({ reservationId }: { reservationId: string }) {
+  const paths = usePaths();
+  const [profile, setProfile] = useState<SupporterProfile | null>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const abort = new AbortController();
+    api<{ profile: SupporterProfile | null }>(`${paths.api}/supporters?profile=${encodeURIComponent(reservationId)}`, { signal: abort.signal })
+      .then(data => { if (!abort.signal.aborted) setProfile(data.profile); })
+      .catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => abort.abort();
+  }, [paths.api, reservationId]);
+  if (failed) return <p role="alert">Team history is unavailable right now.</p>;
+  if (profile === undefined) return <p role="status">Loading team history…</p>;
+  if (!profile || (!profile.conflict && !profile.teams.length)) return null;
+  return (
+    <section className={styles.visitSummary} aria-label="Supporter standing">
+      <strong>Team tags · Season since {profile.seasonStart}</strong>
+      {profile.conflict && <p>Conflicting contact details or sides. Disputed matches are excluded.</p>}
+      {profile.teams.map(({ tag, attended, level, toNext }) => (
+        <p key={tag}>
+          <strong>{tag}</strong> · {attended} {attended === 1 ? "match" : "matches"}
+          {level > 0 && ` · Level ${level}`}
+          {toNext !== null && ` · ${toNext} more to level ${level + 1}`}
+        </p>
+      ))}
+      <small>Counts completed matches for this contact. Shared contacts can represent different guests.</small>
     </section>
   );
 }

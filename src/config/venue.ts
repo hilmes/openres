@@ -10,6 +10,8 @@ export const venue = venueSchema.parse({
   website: '',
   menuUrl: '',
   features: { fixtures: false },
+  // Manager-only standing. An empty mapping uses the signed fixture's team names.
+  supporters: { seasonStartMonth: 7, levels: [3, 8, 15], teams: [] },
   floor: { width: 900, height: 650, label: 'Main floor', revision: 'example-layout-v1' },
   areas: { tables: 'Dining room', window: 'Window', bar: 'Bar area' },
   tables: [

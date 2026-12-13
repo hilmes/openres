@@ -90,6 +90,37 @@ beforeEach(() => {
     }),
   );
 });
+it("loads manager standing only for the open guest and clears it when hidden", async () => {
+  const fetchData = vi.fn(async (url: string) => {
+    if (url.includes("supporters?profile=")) return { ok: true, json: async () => ({ profile: {
+      seasonStart: "2026-07-01", conflict: false, teams: [
+        { tag: "North", attended: 3, level: 1, toNext: 5 },
+        { tag: "South", attended: 15, level: 3, toNext: null },
+      ],
+    } }) };
+    if (url.includes("/supporters")) return { ok: true, json: async () => ({ teams: [] }) };
+    return { ok: true, json: async () => ({
+      manager: true, local: true, settings: DEFAULT_SETTINGS, reservations: [],
+      visits: [{ id: reservation.id, name: reservation.name, guestKey: "opaque", date: reservation.date,
+        time: reservation.time, partySize: 2, status: "completed", team: "North" }],
+    }) };
+  });
+  vi.stubGlobal("fetch", fetchData);
+  render(<StaffDesk />);
+  fireEvent.click(await screen.findByRole("button", { name: "Guest book" }));
+  const row = await screen.findByRole("button", { name: /Private Guest/ });
+  expect(fetchData.mock.calls.some(([url]) => url.includes("?profile="))).toBe(false);
+  fireEvent.click(row);
+  const standing = await screen.findByRole("region", { name: "Supporter standing" });
+  expect(fetchData.mock.calls.some(([url]) => url === "/api/openres/supporters?profile=" + reservation.id)).toBe(true);
+  expect(standing).toHaveTextContent("North · 3 matches · Level 1 · 5 more to level 2");
+  expect(standing).toHaveTextContent("South · 15 matches · Level 3");
+  expect(standing).not.toHaveTextContent("level 4");
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  fireEvent(document, new Event("visibilitychange"));
+  expect(screen.queryByRole("region", { name: "Supporter standing" })).toBeNull();
+});
+
 it("opens with the real floor beside the guest list and assigns a table by touch", async () => {
   render(<StaffDesk local />);
   await screen.findByRole("button", { name: /^6:00 PM.*Private Guest/ });

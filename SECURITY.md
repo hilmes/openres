@@ -22,6 +22,8 @@ Every page is rendered per request with a fresh nonce (`src/proxy.ts`, `src/lib/
 
 ## Supporter lists
 
+The manager-only standing view uses the same contact matching as guest history. A tag records a choice on a catalog fixture. Neither the fixture signature nor matching contact details prove a person's identity. Never authorize access, benefits, or messages with a tag or level. The service desk and private booking link do not expose the standing view.
+
 The supporter list is the one place a guest's email leaves the reservation it was given for, so it is opt-in per team: only a guest can give that consent, from the booking form or their private link, and staff can only withdraw it. `GET /api/openres/supporters` is manager-only, lists a guest only for the team they asked about, and writes an access-audit entry with the number of records and no names. Removing a guest's details removes the consent with them.
 
 ## Deposits
@@ -30,7 +32,7 @@ No card data reaches OpenRes: the provider's form collects it in the browser. Op
 
 ## Data handling
 
-No third-party analytics or replay SDK is included. Contact details and notes stay out of history projections, CSV and audit-state snapshots, but remain in operational reservation records. Optional email delivery shares reservation details with the configured provider. A manager can set a retention period that removes guest details from finished visits once a day, and can erase one guest on request (see README, Privacy and provenance). Both run inside the inventory transaction and write an audit entry with counts only. They do not reach database backups, email already delivered or infrastructure logs; the operator must define procedures for those. An erased visit can no longer be matched to a returning guest or recovered by replaying its creation request.
+No third-party analytics or replay SDK is included. Contact details and notes stay out of history projections, the reservation CSV, and audit snapshots. They remain in operational reservation records. Optional email delivery shares reservation details with the configured provider. A manager can set a retention period that removes guest details from finished visits once a day, and can erase one guest on request (see README, Privacy and provenance). Both run inside the inventory transaction and write an audit entry with counts only. They do not reach database backups, email already delivered or infrastructure logs; the operator must define procedures for those. An erased visit can no longer be matched to a returning guest or recovered by replaying its creation request.
 
 Do not add logging of request bodies, tokens, passwords, connection strings or guest records. Do not cache guest data in localStorage, a service worker or public/CDN caches. Keep `.env.local`, `.openres`, backups and staff account configuration out of source control.
 

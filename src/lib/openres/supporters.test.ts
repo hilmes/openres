@@ -7,9 +7,10 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 vi.mock("server-only", () => ({}));
-import { DEFAULT_SETTINGS, editedMatchPreference, guestReservation, matchLabel, matchPreferenceSchema, supporterTally, type MatchPreference } from "./model";
-import { anonymized, createReservation, supporterContacts, supporterTeams, updateReservation, visitHistory } from "./service";
-import { readReservation, readReservations, readSettings } from "./store";
+import { DEFAULT_SETTINGS, editedMatchPreference, guestReservation, matchLabel, matchPreferenceSchema, supporterTally, type MatchPreference, type Reservation } from "./model";
+import { anonymized, attestFixture, createReservation, eraseGuest, supporterContacts, supporterTeams, updateReservation, visitHistory } from "./service";
+import { supporterProfile } from "./supporter-profile";
+import { readGuestReservations, readReservation, readReservations, readSettings } from "./store";
 
 const folder = mkdtempSync(join(tmpdir(), "openres-supporters-test-"));
 const file = join(folder, "reservations.sqlite");
@@ -143,5 +144,121 @@ describe("the manager's supporter list", () => {
     const [visit] = visitHistory([await book({ teamUpdates: true })]);
     expect(visit).toMatchObject({ team: "Arsenal", teamUpdates: true });
     expect(JSON.stringify(visit)).not.toContain("@example.com");
+  });
+});
+
+describe("automatic tags and season standing", () => {
+  const signed = (id = "fixture-1", side: "home" | "away" = "home") => ({
+    kind: "fixture" as const, side, fixture: attestFixture({ ...fixture, id }, now),
+  });
+  const profile = async (id: string) => supporterProfile(await readGuestReservations(id), date);
+
+  it("follows a side edit after proof expiry, but loses the tag if the fixture was altered", async () => {
+    const match = signed();
+    const booking = await book({ match });
+    expect((await profile(booking.id))?.teams).toEqual([{ tag: fixture.home, attended: 0, level: 0, toNext: 3 }]);
+    const changed = await guestEdit(booking.id, { match: { ...match, side: "away" } }, later(1450));
+    expect(changed.history.at(-1)?.matchSource).toBe("sample_fixture");
+    expect((await profile(booking.id))?.teams.map(t => t.tag)).toEqual([fixture.away]);
+    expect(supporterContacts([changed])).toEqual([]);
+    expect(guestReservation(changed)).not.toHaveProperty("profile");
+    const edited = await guestEdit(booking.id, { match: { ...match, fixture: { ...match.fixture, home: "VIP" } } }, later(1451));
+    expect(edited.history.at(-1)?.matchSource).toBe("supplied_fixture");
+    expect((await profile(booking.id))?.teams).toEqual([]);
+  });
+
+  it("counts a completion once despite a duplicate, then forgets it on erasure", async () => {
+    const booking = await book({ match: signed(), partySize: 6 });
+    const seated = await updateReservation(booking.id, { version: 1, status: "seated" }, "host", later(1620));
+    expect((await profile(booking.id))?.teams[0].attended).toBe(0);
+    const done = await updateReservation(booking.id, { version: seated.version, status: "completed" }, "host", later(1740));
+    const duplicate = { ...done, id: randomUUID() };
+    db.prepare("INSERT INTO openres_reservations VALUES (?, ?, ?, ?)").run(duplicate.id, date, duplicate.email, JSON.stringify(duplicate));
+    expect((await profile(booking.id))?.teams).toEqual([{ tag: fixture.home, attended: 1, level: 0, toNext: 2 }]);
+    expect((await eraseGuest(done.id, "manager", later(1745))).erased).toBe(2);
+    expect(await readGuestReservations(done.id)).toEqual([]);
+    expect((await profile(duplicate.id))?.teams).toEqual([]);
+  });
+
+  it("excludes unsupported choices, uncertain payments and unserved parties", async () => {
+    const active = await book({ match: signed() });
+    const choices: Reservation[] = [
+      await book(), { ...active, match: { ...signed(), side: undefined } },
+      { ...active, match: { kind: "other", request: "Team" } },
+      { ...active, phone: "", email: "" }, anonymized(active, "manager", now),
+      { ...active, payment: { status: "pending", amount: 100, currency: "USD", intentId: "sample", refundableUntil: now.toISOString() } },
+      ...(["cancelled", "no_show", "waitlisted"] as const).map(status => ({ ...active, status })),
+    ];
+    expect(supporterProfile(choices, date)?.teams).toEqual([]);
+  });
+
+  it("keeps club levels separate, counts distinct matches and resets at the venue season boundary", async () => {
+    const booking = await book({ match: signed() });
+    function completed(index: number, side: "home" | "away" = "home"): Reservation {
+      const id = String(index);
+      return { ...booking, status: "completed", match: signed(id, side),
+        provenance: { ...booking.provenance!, match: { ...booking.provenance!.match, sourceId: id } } };
+    }
+    const rows = Array.from({ length: 15 }, (_, i) => completed(i));
+    const away = completed(20, "away");
+    for (const [count, level, toNext] of [[2, 0, 1], [3, 1, 5], [8, 2, 7], [15, 3, null]] as const) {
+      const season = supporterProfile([...rows.slice(0, count), away], "2027-06-30");
+      expect(season).toEqual({ seasonStart: "2026-07-01", conflict: false, teams: [
+        { tag: fixture.home, attended: count, level, toNext },
+        { tag: fixture.away, attended: 1, level: 0, toNext: 2 },
+      ] });
+    }
+    expect(supporterProfile(rows, "2027-07-01")).toMatchObject({
+      seasonStart: "2027-07-01", teams: [{ tag: fixture.home, attended: 0, level: 0, toNext: 3 }],
+    });
+    expect(supporterProfile([completed(3), completed(3, "away")], date)).toMatchObject({
+      conflict: true, teams: [{ attended: 0 }, { attended: 0 }],
+    });
+    for (const names of [[fixture.home], [fixture.home, fixture.away]]) {
+      const teams = names.map(name => ({ name, tag: "City" }));
+      const disputed = supporterProfile([completed(3), completed(3, "away"), completed(3)], date,
+        { seasonStartMonth: 7, levels: [1], teams });
+      expect(disputed).toMatchObject({ conflict: true, teams: [{ tag: "City", attended: 0 }] });
+    }
+    expect(supporterProfile([{ ...booking, phone: "2125550101" }, { ...away, phone: "2125550102" }], date))
+      .toMatchObject({ conflict: true, teams: [] });
+    expect(supporterProfile([rows[0], away], date, { seasonStartMonth: 9, levels: [1, 4], teams: [
+      { name: fixture.home, tag: "City" }, { name: fixture.home, competition: fixture.competition, tag: "City Women" },
+    ] })).toEqual({ seasonStart: "2026-09-01", conflict: false, teams: [{ tag: "City Women", attended: 1, level: 1, toNext: 3 }] });
+  });
+
+  it("keeps same-name squads separate and combines only configured aliases", async () => {
+    const rows: Reservation[] = [];
+    for (const [home, competition] of [["City", "Open"], ["City", "Women's Cup"], ["City FC", "Women's Cup"], ["City", "Youth"]]) {
+      const match = { ...signed(), fixture: attestFixture({ ...fixture, id: randomUUID(), home, competition }, now) };
+      const reservation = await book({ match, email: "city@example.com", source: "phone" }, "host");
+      rows.push({ ...reservation, status: "completed" });
+    }
+    expect(supporterProfile(rows, date, { seasonStartMonth: 7, levels: [2], teams: [
+      { name: "City", competition: "Open", tag: "City" },
+      { name: "City", competition: "Women's Cup", tag: "City Women" },
+      { name: "City FC", competition: "Women's Cup", tag: "City Women" },
+    ] })?.teams).toEqual([
+      { tag: "City Women", attended: 2, level: 1, toNext: null },
+      { tag: "City", attended: 1, level: 0, toNext: 1 },
+    ]);
+  });
+
+  it("reads earlier attendance outside the book's 5,000 rows without mixing another guest into it", async () => {
+    const booking = await book({ match: signed(), email: "repeat@example.com" });
+    const insert = db.prepare("INSERT INTO openres_reservations VALUES (?, ?, ?, ?)");
+    const past = { ...booking, status: "completed" };
+    db.prepare("UPDATE openres_reservations SET payload = ? WHERE id = ?").run(JSON.stringify(past), booking.id);
+    const newer = { ...booking, id: randomUUID(), date: "2026-11-14", match: { kind: "none" } };
+    insert.run(newer.id, newer.date, newer.email, JSON.stringify(newer));
+    db.transaction(() => {
+      for (let i = 0; i < 5000; i++) {
+        const other = { ...newer, id: randomUUID(), email: "separate@example.com" };
+        insert.run(other.id, other.date, other.email, JSON.stringify(other));
+      }
+    })();
+    expect((await readReservations()).some(r => r.id === past.id)).toBe(false);
+    expect(await readGuestReservations(newer.id)).toHaveLength(2);
+    expect((await profile(newer.id))?.teams[0].attended).toBe(1);
   });
 });

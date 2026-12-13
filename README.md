@@ -53,10 +53,20 @@ For self-hosting, terminate HTTPS at a trusted reverse proxy. Keep the Node port
 For venues with fixtures switched on. A guest who books a fixture can say which team they are with (or stay neutral), and can tick a box to be emailed when that team is showing again. The box is never ticked for them.
 
 - The side shows on the reservation everywhere staff see it, and the desk counts the guests booked for each side of each fixture.
-- A guest can change their team or stop the emails from their private link. Changing team or match ends the request; staff can stop it for a guest but cannot start it.
+- A guest can change their team or stop the emails from their private link. The request ends when the team changes or the guest goes neutral. It survives a fixture change if the team name stays the same. Staff can stop emails for a guest but cannot start them.
 - In the guest book a manager sees how many guests have booked with each team, can filter the book by team, and can download a CSV of the guests who asked to hear about a team (name, email, when they asked, last booking, completed visits). Guests who did not ask are counted, never listed. Each list is recorded in the access audit.
 - A guest is on a team's list if their most recent booking with that team carries the request. Retention and erasure remove them.
 - OpenRes does not send these emails. The CSV is for the venue's own email tool, and the venue is responsible for an unsubscribe link and for its local marketing rules.
+
+### Team tags and seasonal attendance
+
+In **Guest book**, open a guest to see their team tags and progress toward the next level. A tag comes from a side chosen on a signed catalog fixture. A visit earns credit when staff mark it completed. A party of six earns one match for the booking contact. Duplicate bookings for the same fixture count once.
+
+The example in [venue.ts](src/config/venue.ts) starts each season on July 1 and sets levels at 3, 8, and 15 matches per team. Edit `supporters.seasonStartMonth` and `supporters.levels` to change the rules. Remove `supporters` to disable the standing view. Rebuild after a change. The new rules apply to retained visits.
+
+An empty `supporters.teams` list uses the catalog's exact team names. To group aliases or distinguish squads, supply a list of rules. For example, `{ name: "City", competition: "Women's Cup", tag: "City Women" }` names a squad for one competition. A competition rule takes precedence over a rule for the same name alone. Once you add rules, only matching sides receive tags. If two squads share a name, give each one a competition rule and omit the general rule for that name.
+
+Managers see these counts for recognition. A shared contact can represent several people. Conflicting phone numbers suppress the profile, and conflicting completed sides exclude that fixture from credit. No one joins a program, receives a benefit, or opts into email by choosing a team. See the [supporter parity assessment](docs/supporter-parity.md) for the remaining work.
 
 ## Deposits
 
@@ -77,9 +87,9 @@ Off by default. With Settings → Waitlist switched on, a table freed by a cance
 ## Privacy and provenance
 
 - No analytics, session replay, tracking fonts, enrichment or marketing integrations are included.
-- Phone is optional. Guest history is a manager-only server projection of name, visit date/time, party size and status. Contact details and notes are excluded from that response; there is no separate guest-profile database.
+- Phone is optional. Managers can see guest history with name, date, time, party size, status, team choice, and team email preference. Opening a guest also loads team tags and seasonal counts. Neither response includes contact details or notes. OpenRes stores no separate copy of the profile.
 - The service desk marks returning guests with prior completed-visit counts and the most recent visit at this venue. Counts use all retained completed bookings before that reservation, not just the guest book’s 5,000-row display. Matching uses normalized email first, or digits-only phone when email is absent on both bookings; it never merges by name. Shared contacts can represent different people, and changed/missing contacts can undercount visits. No extra contact data or guest profile is saved.
-- Staff work with the service book. Only managers can export or browse cross-visit history, and those accesses are audited. Exports exclude email, phone and notes.
+- Staff work with the service book. Only managers can export or browse cross-visit history, and those accesses are audited. The reservation CSV excludes email, phone, and notes. The separate supporter CSV includes the email addresses of guests who requested updates for that team.
 - Private guest links put their capability token in the URL fragment, not a query string. API responses are `no-store`. The shared desk clears when hidden; Lock desk revokes the server-side session.
 - Booking changes carry actor, version, field names and seating state. Floor revisions are hashed. Signed fixture snapshots distinguish the operator's catalog from client-supplied details; this is source evidence, not a screening guarantee or a verified guest identity.
 

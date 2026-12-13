@@ -505,11 +505,14 @@ export async function updateReservation(
     }
     // An offer belongs to the waitlisted request as it stood: any change of slot or status ends it.
     if (next.offer && (changesSlot || next.status !== "waitlisted")) delete next.offer;
-    if (input.match && next.provenance)
-      next.provenance = {
-        ...next.provenance,
-        match: matchProvenance(next.match, now),
-      };
+    if (input.match && next.provenance) {
+      // A side edit can resubmit the original fixture days after its signing window.
+      // Keep its evidence only when all the signed fields are unchanged.
+      const sameFixture = record.match?.kind === "fixture" && next.match.kind === "fixture"
+        && fixtureDigest(record.match.fixture, "") === fixtureDigest(next.match.fixture, "");
+      if (!sameFixture || next.provenance.match.source === "supplied_fixture")
+        next.provenance = { ...next.provenance, match: matchProvenance(next.match, now) };
+    }
     next.history = [
       ...record.history,
       {
@@ -519,7 +522,7 @@ export async function updateReservation(
         fields: Object.keys(input).filter((key) => key !== "version"),
         state: auditState(next),
         ...(input.match
-          ? { matchSource: matchProvenance(next.match, now).source }
+          ? { matchSource: next.provenance?.match.source ?? matchProvenance(next.match, now).source }
           : {}),
         action: movesSeatedParty
           ? "Moved seated party"

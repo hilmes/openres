@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ currentStaff:vi.fn(), readReservations:vi.fn(), readSettings:vi.fn(), recordAccessAudit:vi.fn(), readReservation:vi.fn(), visitHistory:vi.fn(), purgeExpired:vi.fn(), eraseGuest:vi.fn(), refundDepositNow:vi.fn(), supporterContacts:vi.fn(), supporterTeams:vi.fn() }));
+const mocks = vi.hoisted(() => ({ currentStaff:vi.fn(), readGuestReservations:vi.fn(), readReservations:vi.fn(), readSettings:vi.fn(), recordAccessAudit:vi.fn(), readReservation:vi.fn(), visitHistory:vi.fn(), purgeExpired:vi.fn(), eraseGuest:vi.fn(), refundDepositNow:vi.fn(), supporterContacts:vi.fn(), supporterTeams:vi.fn() }));
 vi.mock('server-only',()=>({}));
 vi.mock('@/lib/openres/auth',()=>({currentStaff:mocks.currentStaff}));
 vi.mock('@/lib/openres/store',()=>({localMode:()=>false,...mocks}));
@@ -109,4 +109,26 @@ it('keeps the supporter list to managers, lists only one team, and audits each l
   ]);
   expect(text).not.toContain('other@example.com');
   expect(mocks.recordAccessAudit).toHaveBeenCalledWith('manager','supporter_list_export','records=1');
+});
+it('authorizes each profile read and returns only aggregate standing with a count-only audit',async()=>{
+  const id='550e8400-e29b-41d4-a716-446655440000';
+  const call=(profile=id)=>supporters(new Request('https://example.com/api/openres/supporters?profile='+profile));
+  mocks.currentStaff.mockResolvedValue(null);
+  expect((await call()).status).toBe(401);
+  mocks.currentStaff.mockResolvedValue({actor:'host',manager:false});
+  expect((await call()).status).toBe(403);
+  mocks.currentStaff.mockResolvedValue({actor:'manager',manager:true});
+  expect((await call('invalid')).status).toBe(400);
+  expect(mocks.readGuestReservations).not.toHaveBeenCalled();
+  mocks.readGuestReservations.mockResolvedValue([{
+    id, name:'Test Guest', email:'private@example.com', phone:'2125550100', notes:'private', staffNotes:'private',
+    date:'2026-11-13', status:'confirmed', match:{kind:'fixture',side:'home',fixture:{home:'City',id:'cup',date:'2026-11-13'}},
+    provenance:{environment:'live',match:{source:'calendar_feed',sourceId:'cup'}},
+  }]);
+  const response=await call();
+  expect(response.headers.get('cache-control')).toBe('private, no-store');
+  expect(mocks.readGuestReservations).toHaveBeenCalledWith(id);
+  expect(await response.json()).toEqual({profile:{seasonStart:expect.any(String),conflict:false,teams:[{tag:'City',attended:0,level:0,toNext:3}]}});
+  expect(mocks.recordAccessAudit).toHaveBeenCalledWith('manager','supporter_profile_view','records=1');
+  expect(mocks.readReservations).not.toHaveBeenCalled();
 });

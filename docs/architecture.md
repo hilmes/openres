@@ -28,6 +28,12 @@ A seated overstay continues blocking its table until staff complete the visit. W
 
 ## Supporters
 
+The guest book distinguishes a reservation's stated side from a team tag. When a manager opens a guest, `GET /api/openres/supporters?profile=<reservation-id>` resolves the stored contact on the server. `readGuestReservations` uses the same email-first or phone-only rule as erasure and reads all retained visits for that contact. The access audit records the actor, operation, time, and row count. The profile response contains the season start, a conflict flag, and per-team progress.
+
+[`supporterProfile`](../src/lib/openres/supporter-profile.ts) accepts catalog fixtures with matching source ID and service date. A side edit preserves the original attestation if the signed fixture fields stay the same. A changed fixture needs its own proof. Confirmed, arrived, seated, and completed reservations contribute tags, except for pending or void deposits. Tags span retained history. Only completed matches through the current venue date earn credit in the current season. The fixture key combines service date and catalog ID. Multiple phones for one contact suppress the standings. Opposing completed choices for one fixture withhold that credit.
+
+The manager sees a fresh calculation each time they open the guest. Retention, erasure, and corrections change the next result without a second profile database. This calculation grants no permissions. Team filters and email exports still use the side recorded on the reservation.
+
 A fixture match preference may carry `side` (`home` or `away`); `supportedTeam` resolves it to the team's name as the fixture spells it. `teamUpdates: { team, at }` on a reservation is the guest's consent to be emailed about that team. `updateReservation` drops it whenever the guest's team stops matching it, and refuses a staff request to set it. `supporterTally` (model) counts a service's booked guests per side; `supporterContacts` and `supporterTeams` (service) derive the manager's list from the reservations themselves, taking a guest's most recent booking per team, so there is no second copy of guest contact data to retain or erase.
 
 ## Deposits

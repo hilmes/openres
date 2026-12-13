@@ -54,7 +54,7 @@ import { tableReservationAt } from "./FloorMap";
 import { ShiftFloor } from "./ShiftFloor";
 import { SettingsPanel } from "./SettingsPanel";
 import { usePaths } from "./paths";
-import { SupporterPanel, SupporterTally } from "./Supporters";
+import { SupporterPanel, SupporterStanding, SupporterTally } from "./Supporters";
 import styles from "./openres.module.css";
 
 type DeskData = {
@@ -536,6 +536,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
       .filter(([, records]) => !teamFilter || records.some((r) => r.team === teamFilter))
       .sort((a, b) => a[1][0].name.localeCompare(b[1][0].name));
   }, [data, search, teamFilter]);
+  const guestRecords = guest ? guests.find(([key]) => key === guest)?.[1] ?? [] : [];
   /** Manager only: remove one guest's details from every retained visit. The server checks the role. */
   async function eraseGuest(id: string) {
     if (busy) return;
@@ -1409,13 +1410,15 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
       {guest && (
         <Modal busy={busy} title="Guest history" onClose={() => { setGuest(null); setErasing(false); setError(""); }}>
           <div className={styles.bookingForm}>
-            {(guests.find(([key]) => key === guest)?.[1] || [])
-              .map((r) => (
+            {venue.supporters && guestRecords.length > 0 && guestRecords[0].name !== FORMER_GUEST && (
+              <SupporterStanding key={guestRecords[0].id} reservationId={guestRecords[0].id} />
+            )}
+            {guestRecords.map((r) => (
                 <div className={styles.guestHistoryItem} key={r.id}>
                   <strong>{r.name}</strong>
                   <p>
                     {dateLabel(r.date)} · {timeLabel(r.time)} · {r.partySize}{" "}
-                    guests
+                    guests{r.team && ` · With ${r.team}`}
                   </p>
                   <span className={styles.status} data-status={r.status}>
                     {STATUS_LABEL[r.status]}
@@ -1423,7 +1426,7 @@ export function StaffDesk({ local = false }: { local?: boolean }) {
                 </div>
               ))}
             {(() => {
-              const records = guests.find(([key]) => key === guest)?.[1] || [];
+              const records = guestRecords;
               if (!records.length || records[0].name === FORMER_GUEST) return null;
               return erasing ? (
                 <>

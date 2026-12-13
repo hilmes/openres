@@ -1,6 +1,9 @@
+import { z } from "zod";
 import { handle, json, staffAccess } from "@/lib/openres/http";
+import { venueNow } from "@/lib/openres/model";
 import { supporterContacts, supporterTeams } from "@/lib/openres/service";
-import { readReservations, recordAccessAudit } from "@/lib/openres/store";
+import { readGuestReservations, readReservations, recordAccessAudit } from "@/lib/openres/store";
+import { supporterProfile } from "@/lib/openres/supporter-profile";
 /**
  * Manager only. Without a team: how many guests are with each team, and how many asked to hear
  * about it. With one: the guests who asked, as JSON or (format=csv) a file for the venue's
@@ -11,6 +14,13 @@ export async function GET(request: Request) {
     const access = await staffAccess(request, true);
     if (access instanceof Response) return access;
     const params = new URL(request.url).searchParams;
+    if (params.has("profile")) {
+      const id = z.string().uuid().parse(params.get("profile"));
+      const records = await readGuestReservations(id);
+      const profile = supporterProfile(records, venueNow().date);
+      await recordAccessAudit(access.actor, "supporter_profile_view", `records=${records.length}`);
+      return json({ profile });
+    }
     const team = (params.get("team") || "").trim().slice(0, 120);
     const records = await readReservations();
     if (!team) return json({ teams: supporterTeams(records) });

@@ -10,3 +10,9 @@ it('rejects duplicate tables, invalid zones and unknown areas',()=>{
   expect(venueSchema.safeParse({...venue,timeZone:'Not/AZone'}).success).toBe(false);
   expect(venueSchema.safeParse({...venue,areas:{other:'Other'}}).success).toBe(false);
 });
+it('rejects ambiguous team mappings, bad seasons and non-increasing levels', () => {
+  const team = {name: 'City', competition: 'Cup', tag: 'City Women'};
+  for (const patch of [{teams: [team, {...team, tag: 'City'}]}, {seasonStartMonth: 13}, {levels: [2, 2]}, {levels: [5, 1]}]) {
+    expect(venueSchema.safeParse({...venue, supporters: {...venue.supporters, ...patch}}).success).toBe(false);
+  }
+});

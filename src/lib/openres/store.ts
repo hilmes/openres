@@ -275,6 +275,31 @@ export type GuestRecordSelection =
   | { kind: "expired"; before: string; limit: number }
   | { kind: "contact"; contact: { kind: "email" | "phone"; value: string } }
   | { kind: "id"; id: string };
+
+function contactQuery(kind: "email" | "phone") {
+  const kept = localMode() ? "json_extract(payload, '$.anonymizedAt') IS NULL" : "payload->>'anonymizedAt' IS NULL";
+  const phone = localMode()
+    ? "openres_phone_digits(json_extract(payload, '$.phone'))"
+    : "regexp_replace(COALESCE(payload->>'phone', ''), '[^0-9]', '', 'g')";
+  return kind === "email"
+    ? `SELECT payload FROM openres_reservations WHERE lower(trim(email)) = $1 AND ${kept}`
+    : `SELECT payload FROM openres_reservations WHERE trim(email) = '' AND ${phone} = $1 AND ${kept}`;
+}
+
+/** Read one contact's retained visits independently of the guest-book display limit. */
+export async function readGuestReservations(id: string): Promise<Reservation[]> {
+  const target = await readReservation(id);
+  const contact = target && !target.anonymizedAt && visitorContact(target);
+  if (!contact) return [];
+  const connection = await connect();
+  try {
+    const { rows } = await connection.query(contactQuery(contact.kind), [contact.value]);
+    const records = rows.map(row => decode<Reservation>(row));
+    // A concurrent erasure or edit may have invalidated the contact lookup.
+    return records.some(record => record.id === id) ? records : [];
+  } finally { connection.release(); }
+}
+
 /** Load a set of guest records under the inventory lock so removal cannot race a booking change. */
 export async function withGuestRecords<T>(
   selection: GuestRecordSelection,
@@ -290,16 +315,7 @@ export async function withGuestRecords<T>(
     );
   if (selection.kind === "id")
     return transact("SELECT payload FROM openres_reservations WHERE id = $1", [selection.id], mutate);
-  const phone = localMode()
-    ? "openres_phone_digits(json_extract(payload, '$.phone'))"
-    : "regexp_replace(COALESCE(payload->>'phone', ''), '[^0-9]', '', 'g')";
-  return transact(
-    selection.contact.kind === "email"
-      ? `SELECT payload FROM openres_reservations WHERE lower(trim(email)) = $1 AND ${kept}`
-      : `SELECT payload FROM openres_reservations WHERE trim(email) = '' AND ${phone} = $1 AND ${kept}`,
-    [selection.contact.value],
-    mutate,
-  );
+  return transact(contactQuery(selection.contact.kind), [selection.contact.value], mutate);
 }
 /** True for the first caller with this key until it expires; used to run a job at most once a day. */
 export async function claimOnce(key: string, expires: number) {

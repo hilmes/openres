@@ -6,11 +6,12 @@ import { Client } from 'pg';
 const jar=vi.hoisted(()=>({token:''}));
 vi.mock('server-only',()=>({}));
 vi.mock('next/headers',()=>({cookies:async()=>({get:()=>jar.token?{value:jar.token}:undefined,delete:()=>{jar.token='';}})}));
-import { advanceWaitlist, createReservation, eraseGuest, purgeExpired, purgeIfDue, updateReservation, updateSettings } from './service';
+import { attestFixture, advanceWaitlist, createReservation, eraseGuest, purgeExpired, purgeIfDue, updateReservation, updateSettings } from './service';
 import { availability, DEFAULT_SETTINGS, TABLES } from './model';
 import { currentStaff, signIn, signOut } from './auth';
 import { hashPassword } from './password';
-import { readAvailabilityInventory, readReservation, readVisitSummaries } from './store';
+import { supporterProfile } from './supporter-profile';
+import { readGuestReservations, readAvailabilityInventory, readReservation, readVisitSummaries } from './store';
 const url=process.env.OPENRES_TEST_DATABASE_URL;
 describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
   let client:Client;
@@ -66,6 +67,27 @@ describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
     expect(JSON.stringify(result)).not.toContain('@example.com');
   });
 
+  it('isolates supporter standing by normalized email or phone-only identity', async () => {
+    await updateSettings({...DEFAULT_SETTINGS, enabled:true}, 'manager');
+    const date='2026-11-14';
+    const fixture=attestFixture({id:'cup',date,time:'18:00',home:'City',away:'United',competition:'Cup'},now);
+    const book=async(email:string,phone:string)=> (await createReservation({
+      id:randomUUID(), date, time:'18:00', partySize:2, name:'Synthetic Guest', email, phone,
+      match:{kind:'fixture',fixture,side:'home'},
+    },'host',undefined,now)).reservation;
+    const emailGuest=await book('repeat@example.com','2125550101');
+    const phoneGuest=await book('','(212) 555-0101');
+    const repeat=await book(' REPEAT@example.com ','');
+    await book('','2125550101');
+    await updateReservation(repeat.id,{version:1,status:'seated'},'host',new Date('2026-11-14T23:00:00Z'));
+    await updateReservation(repeat.id,{version:2,status:'completed'},'host',new Date('2026-11-15T00:30:00Z'));
+    const visits=await readGuestReservations(emailGuest.id);
+    expect(visits).toHaveLength(2);
+    expect(supporterProfile(visits,date)?.teams).toEqual([{tag:'City',attended:1,level:0,toNext:2}]);
+    const phoneVisits=await readGuestReservations(phoneGuest.id);
+    expect(phoneVisits).toHaveLength(2);
+    expect(supporterProfile(phoneVisits,date)?.teams[0].attended).toBe(0);
+  });
   it('holds a freed table for one waitlisted party, hides it from guests and confirms it once under concurrency',async()=>{
     await updateSettings({...DEFAULT_SETTINGS,enabled:true,waitlistOffers:true,offerMinutes:15,disabledTables:TABLES.filter(t=>t.id!=='11').map(t=>t.id)},'manager');
     const input=(patch={})=>({id:randomUUID(),requestKey:randomUUID(),date:'2026-11-14',time:'18:00',partySize:2,name:'Synthetic Guest',email:`${randomUUID()}@example.com`,...patch});
