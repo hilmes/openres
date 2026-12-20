@@ -1,3 +1,4 @@
+import type { CreditReview } from "./program-review-types";
 import type { BookingFixture, Status } from "./model";
 import type { SupporterProfile } from "./supporter-profile";
 
@@ -47,6 +48,7 @@ export type ProgramDesk = {
     requests: { id: string; name: string; team: string; fixtureId: string; partySize: number; status: "pending" | "booked"; date: string }[];
     report: Report;
     revision: number;
+    review?: CreditReview;
     mailing: boolean;
     deliveryConfigured: boolean;
     holds: { fixtureId: string; opensOn: string; minLevel: number }[];

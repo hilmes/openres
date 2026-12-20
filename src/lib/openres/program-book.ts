@@ -6,6 +6,7 @@ import { address, choiceTag, digits, fingerprint } from "./program-rules";
 import type { Checkin, Member } from "./program-state";
 import type { Person, Report } from "./program-types";
 import { supporterProfile } from "./supporter-profile";
+import { creditReviewProjection } from "./program-review";
 import type { Inventory } from "./store";
 
 type Contact = { email: string; phone: string };
@@ -83,13 +84,31 @@ export function buildBook({ program: state, reservations }: Inventory, today: st
   }
   for (const record of rows) if (identity(record)) group(record).records.push(record);
   for (const member of state.members) group(member).members.push(member);
+  const review = creditReviewProjection({ state, today, result, identity, ambiguous, rows: rows.map(record => ({ record, source: source.get(record)! })) });
+  const creditsByIdentity = new Map<string, Reservation[]>();
+  const creditsByGroup = new Map<string, Reservation[]>();
+  for (const { record } of review.rows) {
+    const key = identity(record);
+    const id = merged.get(key)?.[0] || key;
+    const byIdentity = creditsByIdentity.get(key) ?? [];
+    const byGroup = creditsByGroup.get(id) ?? [];
+    byIdentity.push(record);
+    byGroup.push(record);
+    creditsByIdentity.set(key, byIdentity);
+    creditsByGroup.set(id, byGroup);
+  }
+  function creditRecords(member: Member) {
+    if (ambiguous(member) || !state.members.some(m => m.id === member.id && address(m.email) === address(member.email) && digits(m.phone) === digits(member.phone))) return [];
+    const key = identity(member);
+    return (creditsByIdentity.get(key) ?? []).filter(r => !ambiguous(r));
+  }
   const prior = new Map<string, ReturnType<typeof supporterProfile>>();
   // Manual profile links never grant membership, access or delivery rights.
   function standing(member: Member) {
     const key = identity(member);
     if (ambiguous(member) || !venue.program.enrollment || member.policy !== venue.program.policyVersion) return;
     if (!prior.has(key)) {
-      const records = group(member).records.filter(r => identity(r) === key && r.date < today);
+      const records = creditRecords(member).filter(r => r.date < today);
       prior.set(key, supporterProfile(records, today));
     }
     const profile = prior.get(key);
@@ -105,7 +124,7 @@ export function buildBook({ program: state, reservations }: Inventory, today: st
   }
   function profile(id: string) {
     const records = groups.get(id)?.records ?? [];
-    const data = supporterProfile(records, today);
+    const data = supporterProfile(creditsByGroup.get(id) ?? [], today);
     return data && records.some(ambiguous) ? { ...data, conflict: true, teams: [] } : data;
   }
   function person(id: string): Person {
@@ -159,7 +178,7 @@ export function buildBook({ program: state, reservations }: Inventory, today: st
     };
   }
   const people = () => [...groups.keys()].map(person);
-  return { rows, source, native, groups, groupId, identity, ambiguous, standing, recognition, profile, people, result };
+  return { rows, source, native, groups, groupId, identity, ambiguous, standing, recognition, profile, people, result, review, creditRecords, creditAdjustments: review.adjustments };
 }
 
 export function report(inventory: Inventory, today: string, book: ReturnType<typeof buildBook>, people: Person[]): Report {

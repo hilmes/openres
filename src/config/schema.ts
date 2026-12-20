@@ -23,13 +23,13 @@ export const venueSchema = z.object({
   features: z.object({ fixtures: z.boolean() }),
   supporters: supporterPolicy.optional(),
   program: z.object({
-    enabled: z.boolean(), enrollment: z.boolean(), measure: z.boolean(),
+    enabled: z.boolean(), enrollment: z.boolean(), measure: z.boolean(), directOffers: z.boolean().default(false),
     checkoutUrl: optionalUrl, inquiryUrl: optionalUrl, privacyUrl: optionalUrl,
     requireMobile: z.boolean(), maxParty: z.number().int().min(1).max(8),
     windowDays: z.number().int().min(1).max(365),
     policyVersion: z.string().min(1).max(60),
   }).default({
-    enabled: false, enrollment: false, measure: false, requireMobile: true,
+    enabled: false, enrollment: false, measure: false, requireMobile: true, directOffers: false,
     checkoutUrl: '', inquiryUrl: '', privacyUrl: '', maxParty: 8, windowDays: 14, policyVersion: '1',
   }),
   floor: z.object({ width: z.number().min(400).max(4000), height: z.number().min(300).max(4000), label: z.string().min(1), revision: z.string().min(1) }),

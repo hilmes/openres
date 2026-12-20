@@ -75,6 +75,7 @@ export function VisitChoice({
         Bringing more than {venue.program.maxParty} guests?{" "}
         <a href={inquiryHref}>Ask about a large party</a>
       </p>
+      {venue.program.enabled && venue.program.enrollment && <p className={styles.bookingFoot}><a href="/supporters/account">Already a supporter? Open your account</a></p>}
     </section>
   );
 }

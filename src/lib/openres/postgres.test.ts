@@ -6,7 +6,9 @@ import { Client } from 'pg';
 const jar=vi.hoisted(()=>({token:''}));
 vi.mock('server-only',()=>({}));
 vi.mock('next/headers',()=>({cookies:async()=>({get:()=>jar.token?{value:jar.token}:undefined,delete:()=>{jar.token='';}})}));
-import { attestFixture, advanceWaitlist, createReservation, eraseGuest, purgeExpired, purgeIfDue, updateReservation, updateSettings } from './service';
+import { acceptOffer, attestFixture, advanceWaitlist, createReservation, eraseGuest, purgeExpired, purgeIfDue, updateReservation, updateSettings } from './service';
+import { signInWithHost } from './program-access';
+import { holdOffer } from './program-offers';
 import { availability, DEFAULT_SETTINGS, TABLES } from './model';
 import { currentStaff, signIn, signOut } from './auth';
 import { hashPassword } from './password';
@@ -40,6 +42,45 @@ describe.skipIf(!url)('isolated PostgreSQL integration',()=>{
   it('applies the migration repeatedly',async()=>{
     await client.query(migration);
     expect((await client.query("SELECT COUNT(*)::int AS count FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'openres_%'")).rows[0].count).toBe(6);
+  });
+  it('serializes independently verified members and concurrent acceptance for the last native table', async () => {
+    const previous = { ...venue.program }, policy = venue.supporters;
+    const f = { id: 'final', home: 'City', away: 'Town', time: '18:00', date: '2026-11-14', competition: 'Test' };
+    fixtures.push(f);
+    try {
+      Object.assign(venue.program, { enabled: true, enrollment: true, directOffers: true });
+      venue.supporters = { levels: [1], seasonStartMonth: 7, teams: [] };
+      const proofs = await withProgram(inv => {
+        inv.settings = { ...structuredClone(DEFAULT_SETTINGS), enabled: true, disabledTables: TABLES.filter(t => t.id !== '11').map(t => t.id) };
+        inv.program.holds.push({ fixtureId: f.id, date: f.date, time: f.time, opensOn: f.date, minLevel: 1 });
+        return [0, 1].map(index => {
+          const email = `member${index}@example.test`, phone = `212555010${index}`;
+          const id = randomUUID();
+          inv.program.members.push({ id, email, phone, tag: 'City', joinedAt: now.toISOString(), source: 'import',
+            policy: venue.program.policyVersion, standingEmails: false });
+          inv.program.checkins.push({ id: randomUUID(), phone, actor: 'Host', at: '2026-11-12T23:00:00Z',
+            match: { kind: 'fixture', fixture: { ...f, date: '2026-11-12', id: 'prior' }, side: 'home' } });
+          const host = { subject: id, sessionId: randomUUID(), verifiedEmail: email, verifiedMobile: phone };
+          return { token: signInWithHost(inv, host, now)!.token, host };
+        });
+      });
+      const request = { tag: 'City', fixtureId: f.id, date: f.date, partySize: 2 };
+      const claims = await Promise.allSettled(proofs.map(proof => withProgram(inv => holdOffer(inv, proof, request, now))));
+      expect(claims.filter(c => c.status === 'fulfilled')).toHaveLength(1);
+      const winner = claims.findIndex(c => c.status === 'fulfilled');
+      const result = claims[winner];
+      if (result.status !== 'fulfilled') throw new Error('Missing offer');
+      const { id } = result.value;
+      await expect(acceptOffer(proofs[1 - winner], id, 'Another Guest', now)).rejects.toMatchObject({ status: 409 });
+      const receipts = await Promise.all([0, 1, 2].map(() => acceptOffer(proofs[winner], id, 'Test Guest', now)));
+      expect(receipts.filter(r => r.created)).toHaveLength(1);
+      expect(new Set(receipts.map(r => r.reservation.id)).size).toBe(1);
+      expect((await readAvailabilityInventory(f.date)).reservations).toMatchObject([{ status: 'confirmed', tableId: '11' }]);
+    } finally {
+      Object.assign(venue.program, previous);
+      venue.supporters = policy;
+      fixtures.pop();
+    }
   });
   it('converges on one club credit across checked-in and reimported JSONB host visits', async () => {
     const f = { id: 'test-cup', home: 'City', away: 'Town', time: '18:00', date: '2026-11-13', competition: 'Test' };

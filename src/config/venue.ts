@@ -11,7 +11,7 @@ export const venue = venueSchema.parse({
   menuUrl: '',
   features: { fixtures: false },
   program: {
-    enabled: false, enrollment: false, measure: false, requireMobile: true,
+    enabled: false, enrollment: false, measure: false, requireMobile: true, directOffers: false,
     checkoutUrl: '', inquiryUrl: '', privacyUrl: '', maxParty: 8, windowDays: 14, policyVersion: '1',
   },
   // Manager-only standing. An empty mapping uses the signed fixture's team names.

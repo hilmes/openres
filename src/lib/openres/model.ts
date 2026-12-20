@@ -110,6 +110,8 @@ export type Payment = {
   intentId: string;
   /** While pending: when the unpaid booking stops holding its table. */
   expiresAt?: string;
+  /** Early access deposits cannot reclaim a released table after the deadline. */
+  earlyAccess?: boolean;
   /** The guest gets the deposit back if they cancel before this moment (the policy when they booked). */
   refundableUntil: string;
   paidAt?: string;
@@ -393,9 +395,14 @@ export function depositDue(input: { partySize: number; match?: MatchPreference }
   if (!rule?.enabled || input.partySize < rule.minParty || (rule.fixturesOnly && input.match?.kind !== "fixture")) return 0;
   return rule.perGuest * input.partySize;
 }
+export function directEnabled() {
+  const p = venue.program;
+  return p.enabled && p.enrollment && p.directOffers && !p.checkoutUrl;
+}
 /** An unpaid booking whose time to pay has run out no longer holds its table. */
 export function depositLapsed(r: Pick<Reservation, "payment">, now = new Date()) {
-  return r.payment?.status === "pending" && Date.parse(r.payment.expiresAt || "") <= now.getTime();
+  return r.payment?.status === "pending" && ((!!r.payment.earlyAccess && !directEnabled()) ||
+    Date.parse(r.payment.expiresAt || "") <= now.getTime());
 }
 export function moneyLabel(amount: number, currency: string) {
   return new Intl.NumberFormat(venue.locale, { style: "currency", currency: currency.toUpperCase() }).format(amount / 100);

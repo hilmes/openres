@@ -124,6 +124,7 @@ export function SupporterLinkPage() {
         {hash === null ? <p role="status">Reading your link…</p>
           : link ? <SupporterAction key={hash} original={link} />
           : <ErrorMessage error="Open the complete private link from your supporter email." />}
+        {venue.program.enabled && venue.program.enrollment && <p className={styles.bookingFoot}><a href="/supporters/account">Open your supporter account</a></p>}
       </main>
     </div>
   );

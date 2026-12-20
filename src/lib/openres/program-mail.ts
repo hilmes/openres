@@ -47,6 +47,18 @@ export async function sendBookingChallenge(id: string) {
   await sendChallenge(c);
 }
 
+export async function sendAccountLink(link: { email: string; code: string; digest: string } | undefined) {
+  if (!link || localMode()) return;
+  const active = await withProgram(({ program }) => program.access?.some(entry =>
+    entry.kind === "link" && entry.digest === link.digest && entry.expires > Date.now()), false);
+  if (!active) return;
+  await deliver({
+    to: link.email, subject: venue.name + " supporter sign-in",
+    text: "Use this link once within 15 minutes and enter your mobile number to see your standing.\n\n" +
+      base() + "/supporters/account#access." + link.code + "\n\nIf you did not request this email, ignore it.",
+  }, link.digest);
+}
+
 const dailyCap = 100;
 function candidates(inventory: Inventory, day: string, now: number) {
   const state = inventory.program;

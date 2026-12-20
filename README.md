@@ -77,6 +77,7 @@ Run `npm run db:migrate` on existing installations before starting this version.
 3. Leave `checkoutUrl` empty for native inventory. For an external host, supply its public booking URL. Diners go directly to that site. On the match path, Continue opens a new tab and submits the choice to OpenRes. Only date, seats and optional arrival are added to the URL. For time suggestions, `OPENRES_HOST_TIMES_URL` can point at a trusted HTTPS endpoint accepting `date` and `partySize` and returning `{"times":["17:30","18:00"]}`. An outage leaves checkout available. Follow the [host import guide](docs/host-import.md) to link confirmed visits, review contradictions and verify provider writes.
 4. To offer membership, configure HTTPS, `OPENRES_BASE_URL`, `OPENRES_EMAIL_FROM` and `RESEND_API_KEY`, set `program.enrollment` to true and record the current `policyVersion`. Guests can join multiple clubs. Each club requires a separate email confirmation within 30 minutes. A policy version change requires fresh enrollment before benefits resume. Membership, team mail, standing emails and imported account status have separate controls. A guest who joins can leave from the confirmation screen or a standing email. Even with enrollment disabled, set an HTTPS `OPENRES_BASE_URL` for team mail. Otherwise the unsubscribe column in the program CSV is empty. Include each recipient’s unsubscribe link in their announcement. Keep the email tool's suppression list up to date.
 5. Enable `program.measure` only if you want anonymous booking step counts. Each mounted widget reports a step once. Reloads can repeat a step. A handoff measures a checkout attempt. Booking and attendance counts require booking evidence.
+6. For native bookings, set `program.directOffers` to true only after testing the service hours, table allocation and any deposit form. Leave it false for staff fulfillment. External checkout always uses staff fulfillment.
 
 Open **Supporter desk** during service. Staff can record a same-day mobile check-in or reverse it. A completed booking and a door check-in for the same supporter and fixture earn one credit. Today's service views show the selected club's prior progress for matching members. Managers can search the roster by name or source ID, filter segments, inspect imported history, link or split profiles, erase a guest, review totals and set early release dates. A manual link changes the roster view only.
 
@@ -86,16 +87,41 @@ A verified early request holds no table. The manager checks availability again a
 
 Link directly to a match at `/book?fixture=<catalog-id>` or pass `initialFixtureId` to `BookingWidget`. The booking page also accepts `date`, `time` and `partySize` query parameters.
 
-Embedded installations must mount the program API routes under their configured API base and serve `SupporterLinkPage` at `/supporters` on the public origin. Use the signed fixture endpoint to supply current holds, booking rules and proof to an embedded widget. Rebuild both host and server after config changes.
+Embedded installations must mount the program API routes under their configured API base and serve `SupporterLinkPage` at `/supporters` on the public origin. With enrollment enabled, also serve `SupporterAccountPage` at `/supporters/account` on the same origin. Use the signed fixture endpoint to supply current holds, booking rules and proof to an embedded widget. Rebuild both host and server after config changes.
+
+### How members check attendance
+
+Open **Supporter account**, enter the enrolled email and mobile number and choose **Email me an access link**. Open the link within 15 minutes and enter the mobile again. Each link permits one attempt. The account signs out after 30 minutes. A new sign-in replaces the previous session for that contact. Ordinary guest checkout remains available without an account.
+
+To use an existing venue sign-in, implement the server resolver in [supporter-host.ts](src/config/supporter-host.ts) and pass `hostAvailable` to the embedded account page. Return a stable subject, current session ID and both verified contacts. Recheck revocation on every request. A guest still needs a confirmed club enrollment. Leave the resolver unset if the host cannot verify both contacts.
+
+Members can see their confirmed and completed matches, attendance through yesterday, progress, upcoming eligibility and review outcomes. Under **Request an attendance correction**, select the match and issue. The list covers the current season through today, using the catalog and the member’s verified match history. Each club accepts one request per fixture.
+
+**Email preferences** controls standing emails and team announcements separately. To start team announcements here, the latest choice for the club must be a verified native booking that is confirmed, arrived, seated or completed. Other guests can withdraw a previous choice and opt in again on their next verified booking. Leaving a club ends its benefits and standing emails, removes its requests and signs the member out. Turn off team announcements separately to stop those too.
+
+### How managers review credit
+
+Open **Supporter desk → Credit review**. Check unresolved counts and the oldest case per source. Compare the match, squad, source records and status with the original book. Preview the change in credits and confirm the decision. For a conflicting side, retain only the choice supported by the evidence. For an unmatched visit, use a verified completed visit only if the records establish a match. If the evidence is insufficient, withhold credit and correct the original source. Reviewing an overdue visit never marks it completed.
+
+**Undo decision** reopens a case. When its evidence changes, review the new facts before deciding again. The roster and the member’s account recalculate from the current evidence. These actions do not change reservations or email permissions. Credit losses are detected from previously observed credits and retained booking history.
+
+### Direct early offers
+
+Set a release date and minimum level in the supporter desk. A qualifying member can hold a table at kickoff from **Upcoming matches**. The guest chooses a party size, sees the deadline and any deposit, then supplies a name to accept. A hold lasts up to the configured waitlist offer duration, ending no later than midnight on the public release date in the venue’s time zone. The guest can release it earlier. A required deposit must be verified before the earlier of the hold and payment deadlines. Supply both the payment adapter and the card form described below.
+
+The hold blocks both guest and staff allocation. Only one direct offer or staff request is allowed for a contact and match, including members of both clubs. Release the current offer before using the ordinary staff request path. Expiry, withdrawal, lost eligibility or a change that invalidates the held service or deposit terms releases the claim. Signing out or closing a tab does not cancel a confirmed reservation. Use the private management link to cancel.
+
+To turn off direct offers, set `program.directOffers` to false and rebuild. Unclaimed offers and unpaid early checkouts stop taking capacity. Confirmed bookings remain valid. Open the desk on the service date to run payment settlement. Check the provider for unresolved payments or refunds.
 
 ## Deposits
 
-Off by default, and unavailable until the installation supplies a payment provider. OpenRes bundles none: implement the four-function `PaymentAdapter` (`src/lib/openres/payments.ts`) in `src/config/payments.ts`, and give the booking widget the provider's card form through `OpenResPaymentProvider` (`src/components/openres/payment.tsx`). Card details go from the browser straight to the provider; OpenRes stores an amount, a status and the provider's payment ID.
+Deposits start disabled. Implement the four-function `PaymentAdapter` (`src/lib/openres/payments.ts`) in `src/config/payments.ts`. Supply the provider's card form through `OpenResPaymentProvider` (`src/components/openres/payment.tsx`). Wrap both `BookingWidget` and `SupporterAccountPage` when using direct offers. Card details go from the browser straight to the provider. OpenRes stores an amount, a status and the provider's payment ID.
 
 With Settings → Deposits switched on, a manager sets the amount per guest, the smallest party that pays, whether only match bookings pay, the refund cutoff and the minutes allowed to pay.
 
 - The guest sees the deposit and the refund rule before entering their details, then pays in the provider's form. The table is held meanwhile. The reservation is confirmed, and the confirmation sent, only once the server has asked the provider and found the full amount paid.
-- An unpaid booking stops holding its table when its time runs out. Before it is cancelled the provider is asked once more, so a guest who paid and closed the page is confirmed, not cancelled. If the money arrives after the table went to someone else, it is refunded in full.
+- Ordinary online bookings stop holding the table when payment time runs out. The server checks for payment again and can confirm a paid booking if the table is still available. Otherwise it refunds the late payment in full.
+- Direct early offers have a strict verification deadline. If the server verifies payment too late, the booking is cancelled and a full refund is attempted even if the table remains free. Guests should stay on the page until they receive confirmation.
 - A guest who cancels before the cutoff shown when they booked is refunded automatically. Later cancellations and no-shows keep the deposit; a manager can refund it anyway. A cancellation from the desk always refunds. A completed visit marks the deposit as applied to the bill.
 - Reservations entered by staff and waitlist requests take no deposit. A deposit does not change if the party size is edited later.
 - OpenRes does not write to your point of sale. The desk shows the amount to take off the bill.

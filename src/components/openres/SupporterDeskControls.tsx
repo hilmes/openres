@@ -15,9 +15,11 @@ import { Input } from "@ui-sdk/react/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@ui-sdk/react/select";
 import { ChevronDown } from "lucide-react";
 import type { BookingFixture } from "@/lib/openres/model";
+import type { ReviewCommand } from "@/lib/openres/program-review-types";
 import styles from "./supporter-desk.module.css";
 
 type Action =
+  | ReviewCommand
   | { action: "checkin"; fixtureId: string; side: "home" | "away"; phone: string }
   | { action: "reverse"; id: string }
   | { action: "hold"; fixtureId: string; opensOn: string; minLevel: number }

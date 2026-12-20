@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { venue } from '@/config/venue';
 import { paymentAdapter } from '@/config/payments';
@@ -9,6 +9,7 @@ import {
   availableTables,
   BookingError,
   depositDue,
+  directEnabled,
   depositLapsed,
   FINAL_STATUSES,
   FORMER_GUEST,
@@ -33,6 +34,9 @@ import { claimOnce, consumeAuthLimit, localMode, readReservation, readReservatio
 import { choiceTag, validateProgramBooking } from "./program-rules";
 import { eraseProfile, expireProgram } from "./program-privacy";
 import { join } from "./program-members";
+import type { AccountProof } from "./program-access";
+import type { EarlyOffer } from "./program-state";
+import { hasBooking, hasClaim, offeredTables, ownedOffer, refreshOffers } from "./program-offers";
 import { visitorContact } from "./visitors";
 
 function secret() {
@@ -173,6 +177,16 @@ const staffCreateSchema = createSchema.extend({
     .default(""),
   phone: z.union([bookingSchema.shape.phone, z.literal("")]).default(""),
 });
+// Direct offers need the same complete attendance evidence as the member's
+// account. Other installations keep the ordinary date-scoped booking query.
+function withCapacity<T>(date: string, id: string, now: Date, mutate: (inv: Inventory) => T, full = false) {
+  if (!full && !venue.program.directOffers) return withInventory(date, id, mutate);
+  return withProgram(inv => {
+    refreshOffers(inv, now);
+    return mutate(inv);
+  });
+}
+
 export async function createReservation(
   raw: unknown,
   actor?: string,
@@ -181,16 +195,48 @@ export async function createReservation(
   fulfill?: (inventory: Inventory) => void,
 ) {
   const input = (actor ? staffCreateSchema : createSchema).parse(raw);
+  secret(); // Verify the installation can issue a management link before committing.
   // Consume outside the inventory transaction: rejected bookings still cost an attempt.
   if (!actor && rateKey) await consumeAuthLimit(
     `booking:${rateKey}`, 8, Date.now() + 3600000,
     'Too many requests. Please try again in an hour or contact the venue.',
   );
+  const reserve = prepareReservation(input, now, actor, fulfill);
+  const result = await withCapacity(input.date, input.id, now, reserve, !!actor && !!fulfill);
+  return finishReservation(result, now, actor);
+}
+
+export async function acceptOffer(proof: AccountProof, id: string, name: string, at?: Date) {
+  const result = await withProgram(inv => {
+    const now = at ?? new Date();
+    if (!directEnabled()) throw new BookingError("Please use the venue’s booking options.", 409);
+    refreshOffers(inv, now);
+    const { offer, member, reservation } = ownedOffer(inv, proof, id, now);
+    if (reservation) {
+      if (reservation.name !== name) throw new BookingError("This offer has already been accepted.", 409);
+      return { reservation, created: false };
+    }
+    const { fixture } = offer.match;
+    if (hasBooking(inv, member, fixture, now) || hasClaim(inv, member, fixture, offer.id))
+      throw new BookingError("Check your existing reservation or request.", 409);
+    const input = createSchema.parse({
+      id: randomUUID(), requestKey: randomUUID(), date: fixture.date, time: fixture.time, partySize: offer.partySize,
+      name, email: member.email, phone: member.phone, match: { ...offer.match, fixture: attestFixture(fixture, now) },
+    });
+    const accepted = prepareReservation(input, now, undefined, undefined, offer)(inv);
+    offer.reservationId = accepted.reservation.id;
+    inv.audit.push({ actor: "Guest", action: "supporter_offer_accepted", scope: "records=1" });
+    return accepted;
+  });
+  return finishReservation(result, at ?? new Date(), undefined, at);
+}
+
+function prepareReservation(input: z.infer<typeof createSchema> | z.infer<typeof staffCreateSchema>, now: Date,
+  actor?: string, fulfill?: (inventory: Inventory) => void, early?: EarlyOffer) {
   const requestKeyHash = input.requestKey
     ? createHash('sha256').update(input.requestKey).digest('hex')
     : undefined;
-  const token = managementToken(input.id);
-  const reserve = (inventory: Inventory) => {
+  return (inventory: Inventory) => {
       const existing = inventory.reservations.find((r) => r.id === input.id);
       if (existing) {
         // Public IDs and contact details are not authentication. Legacy rows without
@@ -215,7 +261,7 @@ export async function createReservation(
         );
       validateSlot(input, settings, now, !!actor);
       if (!actor && venue.program.enabled) {
-        validateProgramBooking(inventory.program, input, settings.duration, now);
+        if (!early) validateProgramBooking(inventory.program, input, settings.duration, now);
         if (matchProvenance(input.match, now).source === "supplied_fixture")
           throw new BookingError("Refresh the fixture list before booking.", 409);
         join(inventory.program, "booking", input, now);
@@ -252,6 +298,7 @@ export async function createReservation(
           "You already have bookings for this date. Please manage an existing booking or contact us.",
           409,
         );
+      const blocked = offeredTables(inventory, input, settings.duration, now, early?.id);
       const candidates = availableTables(
         input,
         reservations,
@@ -260,8 +307,8 @@ export async function createReservation(
         now,
         settings.duration,
         !actor,
-      );
-      const requestedTable = "tableId" in input ? input.tableId : undefined;
+      ).filter(t => !blocked.has(t.id));
+      const requestedTable = early?.tableId ?? ("tableId" in input ? input.tableId : undefined);
       const table = requestedTable
         ? candidates.find((t) => t.id === requestedTable)
         : candidates[0];
@@ -312,7 +359,7 @@ export async function createReservation(
           {
             at,
             actor: actor || "Guest",
-            action: input.waitlist ? "Joined waitlist" : "Created reservation",
+            action: input.waitlist ? "Joined waitlist" : early ? "Accepted supporter offer" : "Created reservation",
           },
         ],
       };
@@ -330,31 +377,61 @@ export async function createReservation(
         const start = Date.parse(wallTimeToISO(input.date, input.time, venue.timeZone));
         reservation.payment = {
           amount: due, currency: paymentAdapter.currency, status: "pending", intentId: "",
-          expiresAt: new Date(now.getTime() + settings.deposit.payMinutes * 60000).toISOString(),
+          ...(early ? { earlyAccess: true } : {}),
+          expiresAt: new Date(Math.min(now.getTime() + settings.deposit.payMinutes * 60000,
+            early ? Date.parse(early.expiresAt) : Infinity)).toISOString(),
           refundableUntil: new Date(start - settings.deposit.refundHours * 3600000).toISOString(),
         };
-        reservation.history[0].action = "Created reservation; deposit pending";
+        reservation.history[0].action = early ? "Accepted supporter offer, deposit pending" : "Created reservation; deposit pending";
       }
       reservations.push(reservation);
       return { reservation, created: true };
   };
-  const result = actor && fulfill ? await withProgram(reserve) : await withInventory(input.date, input.id, reserve);
+}
+
+async function finishReservation(result: { reservation: Reservation; created: boolean }, now: Date, actor?: string, at?: Date) {
+  const input = result.reservation;
+  const token = managementToken(input.id);
   const pending = result.reservation.payment?.status === "pending" ? result.reservation.payment : null;
   if (!pending || actor) return { ...result, token };
+  // Only the first request starts an early checkout. Never let a second
+  // provider call or a failed retry void another request's live payment.
+  if (pending.earlyAccess && !pending.intentId && !result.created)
+    throw new BookingError("Payment is starting. Please try again shortly.", 409);
+  let intent: { id: string; clientSecret: string };
   // The provider is called outside the inventory lock. A retry reaches the same payment.
   try {
     if (!paymentAdapter) throw new Error("No payment adapter");
-    const intent = await paymentAdapter.create({ reservationId: input.id, amount: pending.amount, description: `${venue.name} deposit, ${input.date} ${input.time}, ${input.partySize} guests` });
-    if (pending.intentId !== intent.id) await setPayment(input.date, input.id, { intentId: intent.id });
-    return {
-      ...result, token,
-      reservation: { ...result.reservation, payment: { ...pending, intentId: intent.id } },
-      payment: { clientSecret: intent.clientSecret, amount: pending.amount, currency: pending.currency, expiresAt: pending.expiresAt },
-    };
+    intent = await paymentAdapter.create({ reservationId: input.id, amount: pending.amount, description: `${venue.name} deposit, ${input.date} ${input.time}, ${input.partySize} guests` });
   } catch {
-    await releaseUnpaid(input.date, input.id, "Deposit could not be started", now).catch(() => {});
+    if (pending.intentId) throw new BookingError("Could not resume your payment. Check the existing reservation before retrying.", 503);
+    await releaseUnpaid(input.date, input.id, "Deposit could not be started", now);
     throw new BookingError("We could not start the deposit payment. You have not been charged. Please try again.", 503);
   }
+  if (pending.earlyAccess) {
+    const attached = await withProgram(inv => {
+      const checked = at ?? new Date();
+      refreshOffers(inv, checked);
+      const row = inv.reservations.find(r => r.id === input.id);
+      if (!row?.payment || (row.payment.intentId && row.payment.intentId !== intent.id)) return "discard";
+      if (row.payment.status !== "pending") return "discard";
+      row.payment.intentId = intent.id;
+      return row.status === "confirmed" && !depositLapsed(row, checked) &&
+        inv.program.earlyOffers?.some(o => o.reservationId === row.id) ? "live" : "expired";
+    });
+    if (attached !== "live") {
+      // No browser could pay a newly created intent before this response.
+      // Never cancel an already-attached intent that a prior request exposed.
+      if (attached === "discard" && !pending.intentId) await paymentAdapter.cancel(intent.id);
+      if (attached === "expired") await settleLapsedDeposits(input.date, at ?? new Date(), true);
+      throw new BookingError("The offer ended before payment could start. Check your reservation or choose another table.", 409);
+    }
+  } else if (pending.intentId !== intent.id) await setPayment(input.date, input.id, { intentId: intent.id });
+  return {
+    ...result, token,
+    reservation: { ...result.reservation, payment: { ...pending, intentId: intent.id } },
+    payment: { clientSecret: intent.clientSecret, amount: pending.amount, currency: pending.currency, expiresAt: pending.expiresAt },
+  };
 }
 // PATCH must preserve omitted fields: Zod 4 applies defaults even inside .partial().
 export const updateSchema = z.object({
@@ -379,9 +456,13 @@ export async function updateReservation(
   now = new Date(),
 ) {
   const input = updateSchema.parse(raw);
-  return withInventory(input.date || "", id, (inventory) => {
+  return withCapacity(input.date || "", id, now, (inventory) => {
     const record = inventory.reservations.find((r) => r.id === id);
     if (!record) throw new BookingError("Reservation not found.", 404);
+    if (record.payment?.earlyAccess && record.payment.status === "pending" &&
+        Object.keys(input).some(key => key !== "version" && key !== "staffNotes" &&
+          !(key === "status" && input.status === "cancelled")))
+      throw new BookingError("Wait for the deposit or cancel this offer before changing or seating the party.", 409);
     if (record.version !== input.version)
       throw new BookingError(
         "This reservation changed. Refresh before trying again.",
@@ -491,20 +572,19 @@ export async function updateReservation(
             409,
           );
         const moveTime = `${String(Math.floor(moveClock.minutes / 60)).padStart(2, "0")}:${String(moveClock.minutes % 60).padStart(2, "0")}`;
+        const slot = movesSeatedParty ? { ...next, time: moveTime } : next;
+        const duration = movesSeatedParty
+          ? Math.max(15, minutes(next.time) + next.duration - moveClock.minutes) : next.duration;
+        const blocked = offeredTables(inventory, slot, duration, now);
         const candidates = availableTables(
-          movesSeatedParty ? { ...next, time: moveTime } : next,
+          slot,
           inventory.reservations,
           inventory.settings,
           id,
           now,
-          movesSeatedParty
-            ? Math.max(
-                15,
-                minutes(next.time) + next.duration - moveClock.minutes,
-              )
-            : next.duration,
+          duration,
           !actor,
-        );
+        ).filter(t => !blocked.has(t.id));
         const table = input.tableId
           ? candidates.find((t) => t.id === input.tableId)
           : candidates.find((t) => t.id === (record.offer?.tableId ?? record.tableId)) || candidates[0];
@@ -665,7 +745,9 @@ export async function eraseGuest(id: string, actor: string, now = new Date()) {
     const result = await withProgram(inventory => {
       const state = inventory.program;
       if (!state.checkins.length && !state.members.length && !state.host.visits.length &&
-          !state.host.intents.length && !state.challenges.length && !venue.program.enabled) return null;
+          !state.host.intents.length && !state.challenges.length && !state.creditReview?.observed.length &&
+          !state.creditReview?.decisions.length && !state.access?.length && !state.corrections?.length &&
+          !state.earlyOffers?.length && !state.migration?.priorObservations?.length && !venue.program.enabled) return null;
       const current = inventory.reservations.find(r => r.id === id && !r.anonymizedAt);
       if (!current) throw new BookingError("Refresh before erasing this profile.", 409);
       return eraseProfile(inventory, current, actor, now, anonymized);
@@ -689,7 +771,7 @@ export async function eraseGuest(id: string, actor: string, now = new Date()) {
  * caller to notify. Does nothing unless the venue switched waitlist offers on.
  */
 export async function advanceWaitlist(date: string, now = new Date()): Promise<Reservation[]> {
-  return withInventory(date, "", (inventory) => {
+  return withCapacity(date, "", now, (inventory) => {
     const { settings } = inventory;
     if (!settings.waitlistOffers) return [];
     const at = now.toISOString();
@@ -717,7 +799,9 @@ export async function advanceWaitlist(date: string, now = new Date()): Promise<R
         continue; // The requested time has passed or the day closed; staff can still seat them.
       }
       // Earlier offers in this pass already count as held, so one table is never offered twice.
-      const table = availableTables(record, inventory.reservations, settings, record.id, now, record.duration)[0];
+      const blocked = offeredTables(inventory, record, record.duration, now);
+      const table = availableTables(record, inventory.reservations, settings, record.id, now, record.duration)
+        .find(t => !blocked.has(t.id));
       if (!table) continue;
       record.offer = { tableId: table.id, offeredAt: at, expiresAt: new Date(now.getTime() + (settings.offerMinutes ?? 15) * 60000).toISOString() };
       touch(record, "Offered a table", ["offer"]);
@@ -756,9 +840,27 @@ async function setPayment(date: string, id: string, patch: Partial<Payment>, act
 }
 /** Cancel a booking that was never paid for and void its payment. */
 async function releaseUnpaid(date: string, id: string, action: string, now = new Date()) {
+  const initial = await readReservation(id);
+  const pending = initial?.payment;
+  if (pending?.status !== "pending") return;
+  if (pending.earlyAccess && pending.intentId) {
+    // An expired or cancelled booking already releases capacity. Keep payment
+    // reconciliation possible until the provider guarantees it cannot be paid.
+    if (!paymentAdapter) return;
+    try {
+      await paymentAdapter.cancel(pending.intentId);
+    } catch {
+      try {
+        return await confirmPayment(id, now);
+      } catch (error) {
+        if (error instanceof BookingError && error.status === 409) return (await readReservation(id)) ?? undefined;
+        return; // Pending status keeps this intent in the next settlement pass.
+      }
+    }
+  }
   const released = await withInventory(date, id, (inventory) => {
     const record = inventory.reservations.find((r) => r.id === id);
-    if (!record || record.payment?.status !== "pending") return undefined;
+    if (!record || record.payment?.status !== "pending" || record.payment.intentId !== pending.intentId) return undefined;
     record.payment = { ...record.payment, status: "void", settledAt: now.toISOString() };
     delete record.payment.expiresAt;
     if (!["cancelled", "completed", "no_show"].includes(record.status)) record.status = "cancelled";
@@ -767,7 +869,7 @@ async function releaseUnpaid(date: string, id: string, action: string, now = new
     record.history = [...record.history, { at: record.updatedAt, actor: "System", action, version: record.version, fields: ["status", "payment"], state: auditState(record) }];
     return record;
   });
-  if (released?.payment?.intentId) await paymentAdapter?.cancel(released.payment.intentId).catch(() => {});
+  if (released?.payment?.intentId && !pending.earlyAccess) await paymentAdapter?.cancel(released.payment.intentId).catch(() => {});
   return released;
 }
 /**
@@ -775,7 +877,7 @@ async function releaseUnpaid(date: string, id: string, action: string, now = new
  * and success are read from it, never from the browser. If the booking lapsed and its table has
  * since gone to someone else, the guest is refunded in full instead.
  */
-export async function confirmPayment(id: string, now = new Date()): Promise<Reservation> {
+export async function confirmPayment(id: string, at?: Date): Promise<Reservation> {
   const record = await readReservation(id);
   if (!record) throw new BookingError("Reservation not found.", 404);
   if (record.payment?.status !== "pending") return record;
@@ -783,25 +885,33 @@ export async function confirmPayment(id: string, now = new Date()): Promise<Rese
   const state = await paymentAdapter.status(record.payment.intentId);
   if (!state.paid || state.amount < record.payment.amount) throw new BookingError("The deposit has not been paid yet.", 402);
   let tableGone = false;
-  const next = await withInventory(record.date, id, (inventory) => {
+  const now = at ?? new Date();
+  const next = await withCapacity(record.date, id, now, (inventory) => {
     const current = inventory.reservations.find((r) => r.id === id);
     if (!current?.payment || current.payment.status !== "pending") return current;
-    const stillHeld = current.status === "confirmed" && (!depositLapsed(current, now) ||
-      availableTables(current, inventory.reservations, inventory.settings, id, now, current.duration, false).some((t) => t.id === current.tableId));
+    const blocked = offeredTables(inventory, current, current.duration, now);
+    const stillHeld = current.status === "confirmed" && (current.payment.earlyAccess
+      ? directEnabled() && !depositLapsed(current, now) && inventory.program.earlyOffers?.some(o => o.reservationId === id)
+      : !depositLapsed(current, now) || availableTables(current, inventory.reservations, inventory.settings, id, now, current.duration, false)
+        .some(t => t.id === current.tableId && !blocked.has(t.id)));
     current.version += 1;
     current.updatedAt = now.toISOString();
-    if (stillHeld) {
-      current.payment = { ...current.payment, status: "paid", paidAt: current.updatedAt };
-      delete current.payment.expiresAt;
-    } else {
+    // Record the provider's result under the lock, including on late payment.
+    // Only this transition can initiate a refund, even for concurrent callbacks.
+    current.payment = { ...current.payment, status: "paid", paidAt: current.updatedAt };
+    delete current.payment.expiresAt;
+    if (!stillHeld) {
       tableGone = true;
       if (current.status === "confirmed") current.status = "cancelled";
+      current.payment.refundFailed = true;
     }
     current.history = [...current.history, { at: current.updatedAt, actor: "Guest", action: stillHeld ? "Deposit paid" : "Deposit arrived after the table was released", version: current.version, fields: stillHeld ? ["payment"] : ["status", "payment"], state: auditState(current) }];
     return current;
-  });
+  }, !!record.payment.earlyAccess);
   if (tableGone) {
-    await refundDeposit(record.date, id, record.payment.intentId, "System", now);
+    const refunded = await refundDeposit(record.date, id, record.payment.intentId, "System", now);
+    if (refunded?.payment?.status !== "refunded")
+      throw new BookingError("Your table was released. Contact the venue about your deposit refund.", 409);
     throw new BookingError("Your table was released before the deposit arrived. You have been refunded in full. Please book again.", 409);
   }
   return next || record;
@@ -859,9 +969,15 @@ export async function settleLapsedDeposits(date: string, now = new Date(), force
     depositsChecked.set(date, now.getTime());
   }
   try {
-    const lapsed = (await readReservations(date)).filter((r) => r.status === "confirmed" && depositLapsed(r, now));
+    const lapsed = (await readReservations(date)).filter((r) =>
+      (r.status === "confirmed" && depositLapsed(r, now)) ||
+      (r.status === "cancelled" && r.payment?.earlyAccess && r.payment.status === "pending"));
     for (const record of lapsed) {
       try {
+        if (record.payment?.earlyAccess && !record.payment.intentId) {
+          await releaseUnpaid(date, record.id, "Early checkout ended before payment started", now);
+          continue;
+        }
         await confirmPayment(record.id, now);
       } catch (error) {
         // 402: not paid. 409: paid too late and refunded. Anything else: leave it for the next pass.

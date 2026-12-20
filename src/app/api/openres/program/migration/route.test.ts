@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { buildBook } from '@/lib/openres/program-book';
+import { programDesk } from '@/lib/openres/program-desk';
 import { removeMembers } from '@/lib/openres/program-members';
 import { suppressionKeys } from '@/lib/openres/program-rules';
 import { readSettings, withProgram } from '@/lib/openres/store';
@@ -120,6 +121,7 @@ it('previews and imports verified events, deduplicates credit, and does not reac
 
 it('rolls back with the original batch and keeps a non-identifying replay marker', async () => {
   await post({ action: 'commit', revision: 0, events });
+  expect((await programDesk('Test manager', true)).manager?.revision).toBe(1);
   expect((await post({ action: 'rollback', revision: 0, events })).status).toBe(409);
   expect((await post({ action: 'rollback', revision: 1, events: events.slice(0, -1) })).status).toBe(409);
   expect(await (await post({ action: 'rollback', revision: 1, events })).json()).toEqual({ revision: 2, status: 'rolled_back', changed: true });
@@ -130,6 +132,30 @@ it('rolls back with the original batch and keeps a non-identifying replay marker
   expect(await (await post({ action: 'rollback', revision: 1, events })).json()).toEqual({ revision: 2, status: 'rolled_back', changed: false });
   const audit = JSON.stringify(db.prepare('SELECT scope FROM openres_access_audit').all());
   expect(audit).not.toMatch(/@|2125550101|active-member|kept-match/);
+});
+
+it('restores existing native observations exactly and removes provisional identity matches on rollback', async () => {
+  const initial = await withProgram(inv => {
+    for (const [id, email] of [['kept-match', 'active@example.test'], ['prior-match', '']]) {
+      inv.reservations.push({
+        id, name: 'Test Guest', email, phone: '2125550101', date: day, time: '18:00', partySize: 2, duration: 90,
+        tableId: '11', area: 'any', source: 'online', status: 'completed', notes: '', staffNotes: '', occasion: '',
+        version: 1, createdAt: at, updatedAt: at, history: [], match: { kind: 'fixture', fixture: fixture(id), side: 'home' },
+        provenance: { system: 'OpenRes', actor: 'Guest', createdBy: 'guest', environment: 'live', recordedAt: at,
+          floorPlan: '', floorPlanRevision: '', match: { source: 'calendar_feed', sourceId: id, recordedAt: at } },
+      });
+    }
+    buildBook(inv, '2026-10-05').review.observe();
+    return structuredClone(inv.program.creditReview);
+  });
+  expect(initial?.observed).toHaveLength(2);
+  const revision = (await state()).revision;
+  expect((await post({ action: 'commit', revision, events })).ok).toBe(true);
+  expect((await state()).creditReview).not.toEqual(initial);
+  expect((await post({ action: 'rollback', revision: revision + 1, events })).ok).toBe(true);
+  const restored = await state();
+  expect(restored.creditReview).toEqual(initial);
+  expect(restored.migration?.priorObservations).toBeUndefined();
 });
 
 it('refuses rollback after a later edit and preserves an occupied target on commit', async () => {

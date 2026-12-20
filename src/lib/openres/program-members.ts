@@ -3,6 +3,9 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { venue } from "@/config/venue";
 import { BookingError, venueNow, type MatchPreference } from "./model";
 import { buildBook } from "./program-book";
+import { removeCreditReview } from "./program-review";
+import { hasBooking, hasClaim, refreshOffers } from "./program-offers";
+import { sharedHostContact } from "./program-access";
 import { address, choiceTag, digits, fingerprint, mobile, offeredChoice } from "./program-rules";
 import { activeHold, type Challenge, type Choice, type ProgramState, type TableRequest } from "./program-state";
 import type { Inventory } from "./store";
@@ -68,7 +71,8 @@ export function eligible(inventory: Inventory, match: Choice, partySize: number,
   const book = buildBook(inventory, today);
   return (memberId: string) => {
     const member = inventory.program.members.find(m => m.id === memberId);
-    if (hold && member && tag && member.tag === tag && (book.standing(member)?.level ?? 0) >= hold.minLevel) return member;
+    if (hold && member && tag && member.tag === tag && !sharedHostContact(inventory, member) &&
+        (book.standing(member)?.level ?? 0) >= hold.minLevel) return member;
   };
 }
 
@@ -87,6 +91,11 @@ export function requestChallenge(inventory: Inventory, input: {
 
 export function removeMembers(state: ProgramState, ids: Set<string>) {
   const removed = state.members.filter(m => ids.has(m.id));
+  state.access = state.access?.filter(entry => !entry.members.some(id => ids.has(id)));
+  state.earlyOffers = state.earlyOffers?.filter(entry => !ids.has(entry.memberId));
+  removeCreditReview(state, (state.corrections ?? []).filter(r => ids.has(r.memberId))
+    .map(r => ({ source: "Member", id: r.id })));
+  state.corrections = state.corrections?.filter(r => !ids.has(r.memberId));
   state.members = state.members.filter(m => !ids.has(m.id));
   state.challenges = state.challenges.filter(c => c.kind === "request" ? !ids.has(c.memberId) :
     !removed.some(m => m.email === c.email && m.tag === c.tag));
@@ -103,7 +112,10 @@ export function redeem(inventory: Inventory, action: "confirm" | "leave" | "stop
   if (action !== "confirm") {
     const member = state.members.find(m => m.id === id);
     if (member) {
-      if (action === "leave") removeMembers(state, new Set([id]));
+      if (action === "leave") {
+        removeMembers(state, new Set([id]));
+        refreshOffers(inventory, now);
+      }
       else {
         member.standingEmails = false;
         state.challenges = state.challenges.filter(c => c.kind !== "join" || c.email !== member.email || c.tag !== member.tag);
@@ -126,9 +138,13 @@ export function redeem(inventory: Inventory, action: "confirm" | "leave" | "stop
     state.challenges = state.challenges.filter(other => other.kind !== "join" || other.email !== c.email || other.tag !== c.tag);
     return { ok: true, kind: c.kind, leave: tokenFor("leave", member.id) };
   }
-  if (!eligible(inventory, c.match, c.partySize, now)(c.memberId)) throw invalid();
-  const previous = state.requests.find(r => r.memberId === c.memberId && r.match.fixture.id === c.match.fixture.id);
-  if (previous?.booking) throw invalid();
+  const member = eligible(inventory, c.match, c.partySize, now)(c.memberId);
+  if (!member) throw invalid();
+  refreshOffers(inventory, now);
+  const previous = state.requests.find(r => r.memberId === c.memberId && r.match.fixture.id === c.match.fixture.id &&
+    r.match.fixture.date === c.match.fixture.date);
+  if (previous?.booking || hasBooking(inventory, member, c.match.fixture, now) ||
+      hasClaim(inventory, member, c.match.fixture, previous?.id)) throw invalid();
   const request: TableRequest = {
     id: previous?.id ?? randomUUID(), memberId: c.memberId, match: c.match,
     partySize: c.partySize, name: c.name, createdAt: now.toISOString(),

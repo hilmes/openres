@@ -389,6 +389,10 @@ async function transact<T>(
     const result = mutate(inventory);
     if (includeProgram && JSON.stringify(program) !== before) {
       program.revision++;
+      // Only the exact applied revision permits a rollback. Drop its snapshot
+      // on the first subsequent change, including erasure or retention.
+      if (program.migration && program.migration.revision !== program.revision)
+        delete program.migration.priorObservations;
       await connection.query(
         "INSERT INTO openres_program (id, payload) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload",
         [JSON.stringify(program)],

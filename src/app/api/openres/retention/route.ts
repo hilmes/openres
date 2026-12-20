@@ -4,6 +4,7 @@ import { bookingSchema, BookingError, venueNow } from "@/lib/openres/model";
 import { choiceTag, digits, suppressionKeys } from "@/lib/openres/program-rules";
 import { eraseHost, reconcile } from "@/lib/openres/host-evidence";
 import { withProgram } from "@/lib/openres/store";
+import { removeCreditReview } from "@/lib/openres/program-review";
 import { eraseGuest, purgeExpired } from "@/lib/openres/service";
 const requestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("purge") }),
@@ -25,6 +26,7 @@ export async function POST(request: Request) {
         const ids = new Set(matches.map(i => i.id));
         for (const intent of matches) program.suppressed.push(...suppressionKeys({}, { intent: intent.id }));
         program.challenges = program.challenges.filter(c => !matches.some(i => c.key === "handoff:" + i.id));
+        removeCreditReview(program, [...ids].map(id => ({ source: "Host", id })));
         eraseHost(program.host, [...ids], []);
         audit.push({ actor: access.actor, action: "handoff_erasure", scope: "records=" + ids.size });
         return { erased: ids.size };

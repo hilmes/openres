@@ -1,4 +1,5 @@
 import "server-only";
+import { hasBooking, hasClaim, refreshOffers } from "./program-offers";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { venue } from "@/config/venue";
@@ -41,8 +42,10 @@ export async function programDesk(actor: string, manager: boolean, now = new Dat
     if (manager) {
       const book = buildBook(inventory, today);
       const people = book.people();
+      const review = book.review.queue();
+      if (book.review.observe()) review.revision++;
       desk.manager = {
-        revision: state.revision, mailing: state.mailing, deliveryConfigured: deliveryConfigured(),
+        revision: review.revision, review, mailing: state.mailing, deliveryConfigured: deliveryConfigured(),
         holds: state.holds.filter(h => h.opensOn > today),
         people, report: report(inventory, today, book, people),
         requests: state.requests.filter(r => r.match.fixture.date >= today).map(r => ({
@@ -69,6 +72,7 @@ async function fulfill(input: Extract<Command, {action:"fulfill"}>, actor: strin
     const member = eligible(inv, current.match, current.partySize, now)(current.memberId);
     if (!member || member.email !== person.email || member.phone !== person.phone) throw stale();
     const external = !!venue.program.checkoutUrl;
+    if (!external && (hasBooking(inv, member, fixture, now) || hasClaim(inv, member, fixture, current.id))) throw stale();
     if (external) {
       const host = inv.program.host;
       const v = host.visits.find(row => row.id === input.externalId);
@@ -129,6 +133,7 @@ export async function operate(input: Command, actor: string, now = new Date()) {
             input.minLevel > (venue.supporters?.levels.length ?? 0) || (fixture.bookingMode && fixture.bookingMode !== "reserve")) throw stale();
         state.holds.push({ fixtureId: fixture.id, date: fixture.date, time: fixture.time, opensOn: input.opensOn, minLevel: input.minLevel });
       }
+      refreshOffers(inventory, now);
     } else if (input.action === "mailing") {
       if (input.enabled && !deliveryConfigured()) throw new BookingError("Standing delivery is unavailable.", 409);
       state.mailing = input.enabled;
@@ -149,5 +154,5 @@ export async function operate(input: Command, actor: string, now = new Date()) {
     }
     inventory.audit.push({ actor, action: "supporter_" + input.action, scope: "records=1" });
     return {};
-  }, "revision" in input);
+  }, "revision" in input || input.action === "hold");
 }

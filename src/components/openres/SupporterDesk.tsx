@@ -10,11 +10,12 @@ import { usePaths } from "./paths";
 import { api } from "./shared";
 import { ConfirmAction, DeskInput, DeskSelect, fixtureLabel, type ProgramAction, type ProgramUpdate } from "./SupporterDeskControls";
 import { SupporterRoster, SupporterReports } from "./SupporterRoster";
+import { SupporterCreditReview } from "./SupporterCreditReview";
 import styles from "./supporter-desk.module.css";
 
 type ManagerDesk = NonNullable<ProgramDesk["manager"]>;
 type Props = { manager: boolean; onUnauthorized: () => void; onChanged: () => void };
-type Tab = "door" | "roster" | "early" | "reports" | "mail";
+type Tab = "door" | "roster" | "early" | "reports" | "mail" | "review";
 
 export function SupporterDesk({ manager, onUnauthorized, onChanged }: Props) {
   const paths = usePaths();
@@ -71,7 +72,8 @@ export function SupporterDesk({ manager, onUnauthorized, onChanged }: Props) {
     setFeedback("");
     let saved = false;
     try {
-      const result = await api<ProgramUpdate>(url, { method: "POST", body: JSON.stringify(action), signal: abort.signal });
+      const actionUrl = action.action === "resolve" || action.action === "undo" ? `${paths.api}/program/review` : url;
+      const result = await api<ProgramUpdate>(actionUrl, { method: "POST", body: JSON.stringify(action), signal: abort.signal });
       if (abort.signal.aborted) return false;
       saved = true;
       setFeedback(typeof announcement === "string" ? announcement : announcement(result));
@@ -79,7 +81,7 @@ export function SupporterDesk({ manager, onUnauthorized, onChanged }: Props) {
       const updated = await api<ProgramDesk>(url, { signal: abort.signal });
       if (abort.signal.aborted) return true;
       setData(updated);
-      if (["checkin", "reverse", "fulfill", "merge", "split", "erase"].includes(action.action)) onChanged();
+      if (["checkin", "reverse", "fulfill", "merge", "split", "erase", "resolve", "undo"].includes(action.action)) onChanged();
     } catch (failure) {
       if (!abort.signal.aborted) showError(failure);
     } finally {
@@ -109,6 +111,7 @@ export function SupporterDesk({ manager, onUnauthorized, onChanged }: Props) {
             <TabsTab value="door" className={styles.tab}>Door check-in</TabsTab>
             <TabsTab value="roster" className={styles.tab}>Roster</TabsTab>
             <TabsTab value="early" className={styles.tab}>Early access</TabsTab>
+            <TabsTab value="review" className={styles.tab}>Credit review</TabsTab>
             <TabsTab value="reports" className={styles.tab}>Reports</TabsTab>
             <TabsTab value="mail" className={styles.tab}>Standing mail</TabsTab>
           </TabsList>}
@@ -116,6 +119,7 @@ export function SupporterDesk({ manager, onUnauthorized, onChanged }: Props) {
             <TabsPanel value="door">{selectedTab === "door" && <Door key={data.today} data={data} perform={perform} busy={busy} />}</TabsPanel>
             <TabsPanel value="roster">{selectedTab === "roster" && <SupporterRoster data={privateData} fixtures={data.fixtures} perform={perform} busy={busy} />}</TabsPanel>
             <TabsPanel value="early">{selectedTab === "early" && <EarlyAccess data={privateData} fixtures={data.fixtures} today={data.today} perform={perform} busy={busy} />}</TabsPanel>
+            <TabsPanel value="review">{selectedTab === "review" && <SupporterCreditReview review={privateData.review} perform={perform} busy={busy} />}</TabsPanel>
             <TabsPanel value="reports">{selectedTab === "reports" && <SupporterReports report={privateData.report} />}</TabsPanel>
             <TabsPanel value="mail">{selectedTab === "mail" && <StandingMail data={privateData} perform={perform} busy={busy} />}</TabsPanel>
           </> : <Door key={data.today} data={data} perform={perform} busy={busy} />}

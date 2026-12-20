@@ -167,3 +167,24 @@ it("saves the release threshold and fulfills a pending native request by arrival
   await screen.findByText("Early access request fulfilled.");
   expect(actions.at(-1)).toEqual({ action: "fulfill", id: "request-example", time: "17:30" });
 });
+
+it("previews credit reconciliation and requires manager approval to record a decision", async () => {
+  const item = { id: "review-id", proof: "review-proof", code: "lost_credit" as const, fixtureId: "cup-1", date: today, ageDays: 0,
+    evidence: [{ source: "Booking" as const, id: "private-visit-reference", status: "cancelled" }],
+    options: [{ id: "reviewed", label: "Confirm lost credit after correction", creditDelta: 0, outcome: "withheld" as const }] };
+  data.manager!.review = { revision: 1, unresolved: 1, sources: [{ source: "Booking", count: 1, oldestDays: 0 }], items: [item] };
+  render(<SupporterDesk manager onUnauthorized={vi.fn()} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Credit review" }));
+  expect(await screen.findByText(/Confirm lost credit after correction · Preview/)).toHaveTextContent("0 net fixture credits");
+  expect(screen.getByText("private-visit-reference")).toHaveAttribute("data-agent-hidden");
+  const label = "Confirm lost credit after correction · cup-1 · review";
+  expect(agent.snapshot().filter(e => !e.offPage).map(e => e.label)).toContain(label);
+  const confirm = { steps: [{ ref: label, action: "press", args: ["Apply confirm lost credit after correction · cup-1 · review"] }] };
+  expect((await agent.act(confirm)).ok).toBe(false);
+  expect(actions).toEqual([]);
+  approve = true;
+  const result = await agent.act(confirm);
+  expect(result.ok, result.error?.message).toBe(true);
+  await waitFor(() => expect(actions).toEqual([{ action: "resolve", id: item.id, proof: item.proof, revision: 1, option: "reviewed" }]));
+  expect(fetch).toHaveBeenCalledWith(expect.stringContaining("/program/review"), expect.anything());
+});

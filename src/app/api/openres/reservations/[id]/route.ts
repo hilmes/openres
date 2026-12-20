@@ -23,7 +23,8 @@ export async function POST(request: Request, context: Context) {
     await body(request);
     const before = await readReservation(id);
     const reservation = await confirmPayment(id);
-    const emailed = before?.payment?.status === "pending" && reservation.payment?.status === "paid" ? await sendReservationEmail(reservation) : false;
+    const emailed = before?.payment?.status === "pending" && reservation.status === "confirmed" &&
+      reservation.payment?.status === "paid" ? await sendReservationEmail(reservation) : false;
     return json({ reservation: guestReservation(reservation), emailed });
   });
 }
