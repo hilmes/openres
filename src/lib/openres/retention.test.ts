@@ -31,6 +31,13 @@ function seed(patch: Partial<Reservation> = {}): Reservation {
   return record;
 }
 const stored = (id: string) => db.prepare("SELECT service_date, email, payload FROM openres_reservations WHERE id = ?").get(id) as { service_date: string; email: string; payload: string };
+function expectErased(record: Reservation, originalId: string) {
+  // A retained UUID can contain the same digits as the synthetic phone.
+  const { id, ...details } = record;
+  expect(id).toBe(originalId);
+  expect(details).toMatchObject({ name: FORMER_GUEST, email: "", phone: "", notes: "", staffNotes: "", occasion: "" });
+  expect(JSON.stringify(details)).not.toMatch(/dana|555|shellfish|regular|birthday|cousin/i);
+}
 const audit = () => db.prepare("SELECT actor, action, scope FROM openres_access_audit ORDER BY recorded_at").all() as { actor: string; action: string; scope: string }[];
 
 beforeAll(async () => {
@@ -67,9 +74,9 @@ describe("retention period", () => {
 
     const row = stored(old.id);
     expect(row.email).toBe("");
-    expect(row.payload).not.toMatch(/dana|Dana|555|shellfish|Regular|Birthday|cousin/);
     const record = JSON.parse(row.payload) as Reservation;
-    expect(record).toMatchObject({ name: FORMER_GUEST, email: "", phone: "", notes: "", staffNotes: "", occasion: "", match: { kind: "none" }, date: "2026-09-01", time: "18:00", partySize: 2, tableId: "11", status: "completed", source: "online", version: 4 });
+    expectErased(record, old.id);
+    expect(record).toMatchObject({ match: { kind: "none" }, date: "2026-09-01", time: "18:00", partySize: 2, tableId: "11", status: "completed", source: "online", version: 4 });
     expect(record.requestKeyHash).toBeUndefined();
     expect(record.anonymizedAt).toBe(now.toISOString());
     expect(record.history.at(-1)).toMatchObject({ actor: "System", action: "Guest details removed", fields: ["anonymized"] });
@@ -126,10 +133,13 @@ describe("retention period", () => {
 
 describe("erasing one guest on request", () => {
   it("removes every retained visit sharing the contact, whatever its age, and no one else's", async () => {
-    const visits = [seed({ date: "2026-11-01" }), seed({ date: "2025-03-01", email: " Dana@Example.com " }), seed({ status: "no_show" })];
+    const visits = [
+      seed({ id: "00000000-0000-4000-8000-000000000555", date: "2026-11-01" }),
+      seed({ date: "2025-03-01", email: " Dana@Example.com " }), seed({ status: "no_show" }),
+    ];
     const other = seed({ email: "someone.else@example.com", name: "Dana Example" });
     expect(await eraseGuest(visits[0].id, "manager-1", now)).toEqual({ erased: 3 });
-    for (const visit of visits) expect(stored(visit.id).payload).not.toMatch(/dana|Dana|555/i);
+    for (const visit of visits) expectErased(JSON.parse(stored(visit.id).payload), visit.id);
     expect((await readReservation(other.id))?.email).toBe("someone.else@example.com");
     expect(audit()).toEqual([{ actor: "manager-1", action: "guest_erasure", scope: "records=3; matched=email" }]);
     await expect(eraseGuest(visits[0].id, "manager-1", now)).rejects.toMatchObject({ status: 409 });
@@ -160,5 +170,5 @@ it("anonymizing is a pure projection that leaves the original untouched", () => 
   const record = seed();
   const next = anonymized(record, "System", now);
   expect(record.email).toBe("dana@example.com");
-  expect(JSON.stringify(next)).not.toMatch(/dana@example|555|shellfish/);
+  expectErased(next, record.id);
 });
